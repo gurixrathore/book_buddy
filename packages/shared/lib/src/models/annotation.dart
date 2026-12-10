@@ -86,6 +86,8 @@ class ReferenceLink {
     this.externalGoogleBooksId,
     this.externalUrl,
     this.note,
+    this.targetBookTitle,
+    this.targetAnnotationPreview,
   });
 
   final String id;
@@ -106,6 +108,10 @@ class ReferenceLink {
   final String? note;
   final DateTime createdAt;
   final DateTime updatedAt;
+
+  /// Read-only extras joined in by the server for display.
+  final String? targetBookTitle;
+  final String? targetAnnotationPreview;
 
   factory ReferenceLink.fromJson(Map<String, dynamic> json) {
     return ReferenceLink(
@@ -129,6 +135,8 @@ class ReferenceLink {
       note: json['note'] as String?,
       createdAt: DateTime.parse(json['createdAt'] as String),
       updatedAt: DateTime.parse(json['updatedAt'] as String),
+      targetBookTitle: json['targetBookTitle'] as String?,
+      targetAnnotationPreview: json['targetAnnotationPreview'] as String?,
     );
   }
 
@@ -151,6 +159,8 @@ class ReferenceLink {
     'note': note,
     'createdAt': createdAt.toUtc().toIso8601String(),
     'updatedAt': updatedAt.toUtc().toIso8601String(),
+    'targetBookTitle': targetBookTitle,
+    'targetAnnotationPreview': targetAnnotationPreview,
   };
 }
 
@@ -237,5 +247,232 @@ class Annotation {
     'references': references.map((e) => e.toJson()).toList(),
     'createdAt': createdAt.toUtc().toIso8601String(),
     'updatedAt': updatedAt.toUtc().toIso8601String(),
+  };
+}
+
+/// Lowercase, `#`-less, de-duplicated tags. Also pulls `#hashtags` out of
+/// [noteText] so "Great point #key-idea" is tagged `key-idea`.
+List<String> normalizeAnnotationTags(
+  Iterable<String> tags, {
+  String? noteText,
+}) {
+  final out = <String>[];
+  void add(String raw) {
+    final t = raw
+        .trim()
+        .replaceFirst(RegExp(r'^#+'), '')
+        .toLowerCase()
+        .replaceAll(RegExp(r'\s+'), '-');
+    if (t.isNotEmpty && t.length <= 40 && !out.contains(t)) out.add(t);
+  }
+
+  tags.forEach(add);
+  if (noteText != null) {
+    for (final m in RegExp(
+      r'(?:^|\s)#([\p{L}\p{N}][\p{L}\p{N}_-]*)',
+      unicode: true,
+    ).allMatches(noteText)) {
+      add(m.group(1)!);
+    }
+  }
+  return out;
+}
+
+class CreateAnnotationRequest {
+  const CreateAnnotationRequest({
+    required this.kind,
+    this.parentAnnotationId,
+    this.highlightedText,
+    this.noteText,
+    this.color,
+    this.pageNumber,
+    this.chapterIndex,
+    this.chapterLabel,
+    this.startCharOffset,
+    this.endCharOffset,
+    this.tags = const [],
+  });
+
+  final AnnotationKind kind;
+  final String? parentAnnotationId;
+  final String? highlightedText;
+  final String? noteText;
+  final HighlightColor? color;
+  final int? pageNumber;
+  final int? chapterIndex;
+  final String? chapterLabel;
+
+  /// Set when highlighting directly in the virtual chapter text.
+  final int? startCharOffset;
+  final int? endCharOffset;
+  final List<String> tags;
+
+  factory CreateAnnotationRequest.fromJson(Map<String, dynamic> json) {
+    return CreateAnnotationRequest(
+      kind: AnnotationKind.fromWire(json['kind'] as String?),
+      parentAnnotationId: json['parentAnnotationId'] as String?,
+      highlightedText: json['highlightedText'] as String?,
+      noteText: json['noteText'] as String?,
+      color: HighlightColor.fromWire(json['color'] as String?),
+      pageNumber: json['pageNumber'] as int?,
+      chapterIndex: json['chapterIndex'] as int?,
+      chapterLabel: json['chapterLabel'] as String?,
+      startCharOffset: json['startCharOffset'] as int?,
+      endCharOffset: json['endCharOffset'] as int?,
+      tags: (json['tags'] as List<dynamic>? ?? const [])
+          .map((e) => e.toString())
+          .toList(),
+    );
+  }
+
+  Map<String, dynamic> toJson() => {
+    'kind': kind.wireValue,
+    if (parentAnnotationId != null) 'parentAnnotationId': parentAnnotationId,
+    if (highlightedText != null) 'highlightedText': highlightedText,
+    if (noteText != null) 'noteText': noteText,
+    if (color != null) 'color': color!.wireValue,
+    if (pageNumber != null) 'pageNumber': pageNumber,
+    if (chapterIndex != null) 'chapterIndex': chapterIndex,
+    if (chapterLabel != null) 'chapterLabel': chapterLabel,
+    if (startCharOffset != null) 'startCharOffset': startCharOffset,
+    if (endCharOffset != null) 'endCharOffset': endCharOffset,
+    'tags': tags,
+  };
+}
+
+class CreateReferenceRequest {
+  const CreateReferenceRequest({
+    required this.sourceBookId,
+    required this.refType,
+    this.sourceAnnotationId,
+    this.relationLabel,
+    this.targetBookId,
+    this.targetAnnotationId,
+    this.targetPageNumber,
+    this.citationLocator,
+    this.externalTitle,
+    this.externalAuthors,
+    this.externalIsbn,
+    this.externalGoogleBooksId,
+    this.externalUrl,
+    this.note,
+  });
+
+  final String sourceBookId;
+  final String? sourceAnnotationId;
+  final ReferenceType refType;
+  final ReferenceRelation? relationLabel;
+  final String? targetBookId;
+  final String? targetAnnotationId;
+  final int? targetPageNumber;
+  final String? citationLocator;
+  final String? externalTitle;
+  final String? externalAuthors;
+  final String? externalIsbn;
+  final String? externalGoogleBooksId;
+  final String? externalUrl;
+  final String? note;
+
+  factory CreateReferenceRequest.fromJson(Map<String, dynamic> json) {
+    return CreateReferenceRequest(
+      sourceBookId: json['sourceBookId'] as String? ?? '',
+      sourceAnnotationId: json['sourceAnnotationId'] as String?,
+      refType: ReferenceType.fromWire(json['refType'] as String?),
+      relationLabel: ReferenceRelation.fromWire(
+        json['relationLabel'] as String?,
+      ),
+      targetBookId: json['targetBookId'] as String?,
+      targetAnnotationId: json['targetAnnotationId'] as String?,
+      targetPageNumber: json['targetPageNumber'] as int?,
+      citationLocator: json['citationLocator'] as String?,
+      externalTitle: json['externalTitle'] as String?,
+      externalAuthors: json['externalAuthors'] as String?,
+      externalIsbn: json['externalIsbn'] as String?,
+      externalGoogleBooksId: json['externalGoogleBooksId'] as String?,
+      externalUrl: json['externalUrl'] as String?,
+      note: json['note'] as String?,
+    );
+  }
+
+  Map<String, dynamic> toJson() => {
+    'sourceBookId': sourceBookId,
+    if (sourceAnnotationId != null) 'sourceAnnotationId': sourceAnnotationId,
+    'refType': refType.wireValue,
+    if (relationLabel != null) 'relationLabel': relationLabel!.wireValue,
+    if (targetBookId != null) 'targetBookId': targetBookId,
+    if (targetAnnotationId != null) 'targetAnnotationId': targetAnnotationId,
+    if (targetPageNumber != null) 'targetPageNumber': targetPageNumber,
+    if (citationLocator != null) 'citationLocator': citationLocator,
+    if (externalTitle != null) 'externalTitle': externalTitle,
+    if (externalAuthors != null) 'externalAuthors': externalAuthors,
+    if (externalIsbn != null) 'externalIsbn': externalIsbn,
+    if (externalGoogleBooksId != null)
+      'externalGoogleBooksId': externalGoogleBooksId,
+    if (externalUrl != null) 'externalUrl': externalUrl,
+    if (note != null) 'note': note,
+  };
+}
+
+/// A reference pointing at a book (or one of its annotations), seen from
+/// the target's side: "Referenced from Dune, p. 142".
+class Backlink {
+  const Backlink({
+    required this.link,
+    required this.sourceBookTitle,
+    this.sourceBookAuthors = const [],
+    this.sourceAnnotation,
+  });
+
+  final ReferenceLink link;
+  final String sourceBookTitle;
+  final List<String> sourceBookAuthors;
+  final Annotation? sourceAnnotation;
+
+  factory Backlink.fromJson(Map<String, dynamic> json) => Backlink(
+    link: ReferenceLink.fromJson(json['link'] as Map<String, dynamic>),
+    sourceBookTitle: json['sourceBookTitle'] as String? ?? '',
+    sourceBookAuthors: (json['sourceBookAuthors'] as List<dynamic>? ?? const [])
+        .map((e) => e.toString())
+        .toList(),
+    sourceAnnotation: json['sourceAnnotation'] == null
+        ? null
+        : Annotation.fromJson(json['sourceAnnotation'] as Map<String, dynamic>),
+  );
+
+  Map<String, dynamic> toJson() => {
+    'link': link.toJson(),
+    'sourceBookTitle': sourceBookTitle,
+    'sourceBookAuthors': sourceBookAuthors,
+    'sourceAnnotation': sourceAnnotation?.toJson(),
+  };
+}
+
+/// One cross-shelf search result.
+class AnnotationSearchHit {
+  const AnnotationSearchHit({
+    required this.annotation,
+    required this.bookTitle,
+    this.bookAuthors = const [],
+  });
+
+  final Annotation annotation;
+  final String bookTitle;
+  final List<String> bookAuthors;
+
+  factory AnnotationSearchHit.fromJson(Map<String, dynamic> json) =>
+      AnnotationSearchHit(
+        annotation: Annotation.fromJson(
+          json['annotation'] as Map<String, dynamic>,
+        ),
+        bookTitle: json['bookTitle'] as String? ?? '',
+        bookAuthors: (json['bookAuthors'] as List<dynamic>? ?? const [])
+            .map((e) => e.toString())
+            .toList(),
+      );
+
+  Map<String, dynamic> toJson() => {
+    'annotation': annotation.toJson(),
+    'bookTitle': bookTitle,
+    'bookAuthors': bookAuthors,
   };
 }
