@@ -3,6 +3,7 @@ import 'package:flutter/material.dart';
 import 'package:flutter_riverpod/flutter_riverpod.dart';
 import 'package:go_router/go_router.dart';
 
+import '../../app/book_pages.dart';
 import '../../core/api_client.dart';
 import '../../core/widgets/markdown_lite.dart';
 
@@ -389,7 +390,7 @@ class _ErrorCard extends StatelessWidget {
       'ai_invalidKey' => ('Open AI settings', () => context.push('/settings')),
       'no_virtual_copy' => (
         'Link a virtual copy',
-        () => context.push('/books/$bookId/virtual-copy'),
+        () => openBookPage(context, '/books/$bookId/virtual-copy'),
       ),
       'no_bookmark' ||
       'no_previous_session' ||

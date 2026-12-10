@@ -166,14 +166,45 @@ String describeApiError(Object error) {
   if (error is DioException) {
     final data = error.response?.data;
     if (data is Map && data['error'] is String) return data['error'] as String;
-    if (error.type == DioExceptionType.connectionError ||
-        error.type == DioExceptionType.connectionTimeout) {
-      return 'Could not reach the Book Buddy server.';
+    switch (error.type) {
+      case DioExceptionType.connectionError:
+      case DioExceptionType.connectionTimeout:
+        final base = error.requestOptions.baseUrl;
+        return 'Can’t reach the Book Buddy server'
+            '${base.isEmpty ? '' : ' at $base'}. Make sure it’s running and '
+            'the address in Settings is right.';
+      case DioExceptionType.receiveTimeout:
+      case DioExceptionType.sendTimeout:
+      case DioExceptionType.transformTimeout:
+        return 'The server took too long to answer. Try again.';
+      case DioExceptionType.cancel:
+        return 'Cancelled.';
+      case DioExceptionType.badCertificate:
+        return 'The server’s security certificate wasn’t accepted.';
+      case DioExceptionType.badResponse:
+        final status = error.response?.statusCode ?? 0;
+        if (status == 404) return 'Not found. It may have been deleted.';
+        if (status >= 500) {
+          return 'The server ran into a problem (HTTP $status). Try again.';
+        }
+        return 'The request was refused (HTTP $status).';
+      case DioExceptionType.unknown:
+        return 'Something went wrong talking to the server. Try again.';
     }
-    return error.message ?? 'Request failed';
   }
+  if (error is FormatException) return error.message;
   return error.toString();
 }
+
+/// The HTTP status of a failed request, if the server answered.
+int? apiErrorStatus(Object error) =>
+    error is DioException ? error.response?.statusCode : null;
+
+/// Whether [error] means the server couldn't be reached at all.
+bool isConnectionError(Object error) =>
+    error is DioException &&
+    (error.type == DioExceptionType.connectionError ||
+        error.type == DioExceptionType.connectionTimeout);
 
 /// The server's machine-readable `code` for a failed request, if any
 /// (e.g. `ai_invalidKey`, `no_virtual_copy`).
@@ -349,7 +380,7 @@ class DioBookBuddyApiClient implements BookBuddyApiClient {
       return ServerHealthStatus(
         isOnline: false,
         pgvectorEnabled: false,
-        errorMessage: e.message ?? 'Unable to reach server at $baseUrl',
+        errorMessage: describeApiError(e),
       );
     }
   }

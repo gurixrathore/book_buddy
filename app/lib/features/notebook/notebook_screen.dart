@@ -1,9 +1,10 @@
 import 'package:book_buddy_shared/book_buddy_shared.dart';
 import 'package:flutter/material.dart';
 import 'package:flutter_riverpod/flutter_riverpod.dart';
-import 'package:go_router/go_router.dart';
 
+import '../../app/book_pages.dart';
 import '../../core/api_client.dart';
+import '../../core/widgets/error_state.dart';
 import 'annotation_composer_sheet.dart';
 import 'annotation_style.dart';
 import 'annotation_thread_card.dart';
@@ -100,7 +101,7 @@ class _NotebookScreenState extends ConsumerState<NotebookScreen> {
           mode: NewNoteMode(pageNumber: page),
         );
       case 'text':
-        context.push('/books/${widget.bookId}/virtual-copy');
+        openBookPage(context, '/books/${widget.bookId}/virtual-copy');
       case 'link':
         await ReferenceComposerSheet.show(context, sourceBookId: widget.bookId);
     }
@@ -141,12 +142,11 @@ class _NotebookScreenState extends ConsumerState<NotebookScreen> {
           loading: () => const Center(child: CircularProgressIndicator()),
           error: (e, _) => ListView(
             children: [
-              Padding(
-                padding: const EdgeInsets.all(24),
-                child: Text(
-                  'Could not load notes: ${describeApiError(e)}',
-                  textAlign: TextAlign.center,
-                ),
+              ErrorState(
+                title: 'Couldn’t load your notes',
+                error: e,
+                onRetry: () =>
+                    ref.invalidate(annotationsProvider(widget.bookId)),
               ),
             ],
           ),
@@ -304,7 +304,7 @@ class _BacklinkTile extends StatelessWidget {
               Text(backlink.link.note!, style: theme.textTheme.bodySmall),
           ],
         ),
-        onTap: () => context.push('/books/${backlink.link.sourceBookId}/notebook'),
+        onTap: () => openBookPage(context, '/books/${backlink.link.sourceBookId}/notebook'),
       ),
     );
   }

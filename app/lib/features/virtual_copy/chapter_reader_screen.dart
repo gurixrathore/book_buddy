@@ -1,9 +1,10 @@
 import 'package:book_buddy_shared/book_buddy_shared.dart';
 import 'package:flutter/material.dart';
 import 'package:flutter_riverpod/flutter_riverpod.dart';
-import 'package:go_router/go_router.dart';
 
+import '../../app/book_pages.dart';
 import '../../core/api_client.dart';
+import '../../core/widgets/error_state.dart';
 import '../notebook/annotation_composer_sheet.dart';
 import '../notebook/annotation_style.dart';
 import '../notebook/annotation_thread_card.dart';
@@ -53,7 +54,7 @@ class _ChapterReaderScreenState extends ConsumerState<ChapterReaderScreen> {
   }
 
   void _goToChapter(int index) {
-    context.pushReplacement('/books/${widget.bookId}/chapters/$index');
+    replaceBookPage(context, '/books/${widget.bookId}/chapters/$index');
   }
 
   /// Top-level highlights that overlap the visible part of this chapter.
@@ -249,14 +250,10 @@ class _ChapterReaderScreenState extends ConsumerState<ChapterReaderScreen> {
       ),
       body: sliceAsync.when(
         loading: () => const Center(child: CircularProgressIndicator()),
-        error: (e, _) => Center(
-          child: Padding(
-            padding: const EdgeInsets.all(24),
-            child: Text(
-              'Could not load this chapter: ${describeApiError(e)}',
-              textAlign: TextAlign.center,
-            ),
-          ),
+        error: (e, _) => ErrorState(
+          title: 'Couldn’t load this chapter',
+          error: e,
+          onRetry: () => ref.invalidate(chapterSliceProvider(key)),
         ),
         data: (slice) {
           final bodyStyle = theme.textTheme.bodyLarge?.copyWith(

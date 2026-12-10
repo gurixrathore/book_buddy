@@ -6,6 +6,7 @@ import 'package:flutter_riverpod/flutter_riverpod.dart';
 import 'package:go_router/go_router.dart';
 
 import '../../core/api_client.dart';
+import '../../core/selected_book.dart';
 import '../bookshelf/widgets/book_cover_artwork.dart';
 import 'confirm_add_book_sheet.dart';
 import 'isbn_scanner_tab.dart';
@@ -97,7 +98,7 @@ class _AddBookScreenState extends ConsumerState<AddBookScreen>
       if (!mounted || generation != _searchGeneration) return;
       setState(() {
         _searching = false;
-        _searchError = 'Catalog search failed: $e';
+        _searchError = 'Catalog search failed: ${describeApiError(e)}';
       });
     }
   }
@@ -117,7 +118,7 @@ class _AddBookScreenState extends ConsumerState<AddBookScreen>
       SnackBar(content: Text('Added "${book.title}" to your bookshelf.')),
     );
     if (book.status == ReadingStatus.reading) {
-      context.go('/books/${book.id}');
+      openBookOnShelf(context, ref, book.id);
     } else if (context.canPop()) {
       context.pop(book);
     } else {

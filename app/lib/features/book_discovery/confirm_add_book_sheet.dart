@@ -98,7 +98,7 @@ class _ConfirmAddBookSheetState extends ConsumerState<ConfirmAddBookSheet> {
       if (!mounted) return;
       setState(() {
         _submitting = false;
-        _error = 'Failed to add book: $e';
+        _error = 'Could not add the book: ${describeApiError(e)}';
       });
     }
   }

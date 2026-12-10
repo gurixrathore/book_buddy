@@ -121,6 +121,64 @@ void main() {
       expect(body['contents'][0]['parts'][0]['text'], 'Summarize.');
     });
 
+    test('logs each failure without the key, and gives up after the last '
+        'retry', () async {
+      final logs = <String>[];
+      final p = GeminiAiProvider(
+        retryDelays: const [Duration.zero, Duration.zero, Duration.zero],
+        log: logs.add,
+        httpClient: MockClient(
+          (_) async => http.Response(
+            jsonEncode({
+              'error': {
+                'message': 'This model is currently experiencing high demand.',
+                'status': 'UNAVAILABLE',
+              },
+            }),
+            503,
+          ),
+        ),
+      );
+      await expectLater(
+        call(p),
+        throwsA(
+          isA<AiProviderException>().having(
+            (e) => e.kind,
+            'kind',
+            AiErrorKind.unavailable,
+          ),
+        ),
+      );
+      expect(logs, hasLength(4));
+      expect(logs.first, contains('HTTP 503'));
+      expect(logs.first, contains('high demand'));
+      expect(logs.first, contains('attempt 1 of 4, retrying'));
+      expect(logs.last, contains('attempt 4 of 4, giving up'));
+      expect(logs.join(), isNot(contains('k-123')));
+
+      final keyLogs = <String>[];
+      final badKey = GeminiAiProvider(
+        log: keyLogs.add,
+        httpClient: MockClient(
+          (_) async => http.Response(
+            jsonEncode({
+              'error': {
+                'message': 'API key not valid.',
+                'status': 'INVALID_ARGUMENT',
+                'details': [
+                  {'reason': 'API_KEY_INVALID'},
+                ],
+              },
+            }),
+            400,
+          ),
+        ),
+      );
+      await expectLater(call(badKey), throwsA(isA<AiProviderException>()));
+      expect(keyLogs.single, contains('invalidKey'));
+      expect(keyLogs.single, isNot(contains('k-123')));
+    });
+
     test('retries when Gemini is briefly overloaded', () async {
       var calls = 0;
       final p = GeminiAiProvider(

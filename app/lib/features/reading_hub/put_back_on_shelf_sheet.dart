@@ -138,7 +138,7 @@ class _PutBackOnShelfSheetState extends ConsumerState<PutBackOnShelfSheet> {
       if (!mounted) return;
       setState(() {
         _saving = false;
-        _error = 'Could not save bookmark: $e';
+        _error = 'Could not save bookmark: ${describeApiError(e)}';
       });
     }
   }

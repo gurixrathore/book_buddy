@@ -113,7 +113,7 @@ class _SettingsScreenState extends ConsumerState<SettingsScreen> {
                   const SizedBox(height: 12),
                   healthAsync.when(
                     loading: () => const Text('Checking server health...'),
-                    error: (err, _) => Text('Connection error: $err'),
+                    error: (err, _) => Text(describeApiError(err)),
                     data: (health) => Text(
                       health.isOnline
                           ? 'Status: Connected • pgvector: ${health.pgvectorEnabled ? 'Enabled' : 'Not detected'}'

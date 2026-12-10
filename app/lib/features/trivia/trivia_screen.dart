@@ -4,6 +4,7 @@ import 'package:flutter/services.dart';
 import 'package:flutter_riverpod/flutter_riverpod.dart';
 import 'package:go_router/go_router.dart';
 
+import '../../app/book_pages.dart';
 import '../../core/api_client.dart';
 
 /// A short multiple-choice retention quiz: a cool-down on what was just read
@@ -170,7 +171,7 @@ class _Loading extends StatelessWidget {
           const SizedBox(height: 24),
           TextButton(
             key: const Key('trivia_skip'),
-            onPressed: () => context.pop(),
+            onPressed: () => Navigator.of(context).pop(),
             child: const Text('Skip'),
           ),
         ],
@@ -440,7 +441,7 @@ class _ScoreCard extends StatelessWidget {
         const SizedBox(height: 24),
         FilledButton(
           key: const Key('trivia_done'),
-          onPressed: () => context.pop(),
+          onPressed: () => Navigator.of(context).pop(),
           child: Text(coolDown ? 'Done' : 'Start reading'),
         ),
       ],
@@ -467,7 +468,7 @@ class _TriviaError extends StatelessWidget {
       'ai_invalidKey' => ('Open AI settings', () => context.push('/settings')),
       'no_virtual_copy' => (
         'Link a virtual copy',
-        () => context.push('/books/$bookId/virtual-copy'),
+        () => openBookPage(context, '/books/$bookId/virtual-copy'),
       ),
       'no_bookmark' ||
       'no_new_reading' ||
@@ -508,7 +509,7 @@ class _TriviaError extends StatelessWidget {
                   spacing: 8,
                   children: [
                     TextButton(
-                      onPressed: () => context.pop(),
+                      onPressed: () => Navigator.of(context).pop(),
                       child: const Text('Close'),
                     ),
                     if (fix != null)
