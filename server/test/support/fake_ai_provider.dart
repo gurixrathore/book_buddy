@@ -4,6 +4,9 @@ import 'package:book_buddy_server/book_buddy_server.dart';
 class FakeAiProvider implements AiProvider {
   FakeAiProvider({this.failWith});
 
+  /// Answer for requests with a JSON schema (quizzes).
+  String Function(String prompt)? jsonAnswer;
+
   final List<({String model, String system, String prompt, String apiKey})>
   calls = [];
   AiProviderException? failWith;
@@ -19,6 +22,7 @@ class FakeAiProvider implements AiProvider {
     required String prompt,
     int? maxOutputTokens,
     double? temperature,
+    Map<String, dynamic>? jsonSchema,
   }) async {
     calls.add((
       model: model,
@@ -28,8 +32,9 @@ class FakeAiProvider implements AiProvider {
     ));
     final error = failWith;
     if (error != null) throw error;
+    final json = jsonSchema != null ? jsonAnswer?.call(prompt) : null;
     return AiCompletion(
-      text: 'Summary #${calls.length}',
+      text: json ?? 'Summary #${calls.length}',
       modelId: model,
       promptTokens: prompt.length ~/ 4,
       completionTokens: 12,

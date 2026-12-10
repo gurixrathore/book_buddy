@@ -23,6 +23,7 @@ import '../services/ai/api_key_cipher.dart';
 import '../services/ai/gemini_ai_provider.dart';
 import '../services/ai/summary_service.dart';
 import '../services/discovery/book_discovery_service.dart';
+import '../services/trivia/trivia_service.dart';
 import '../services/discovery/gutendex_service.dart';
 import '../services/parsers/parsed_book_models.dart';
 import '../services/parsers/virtual_book_parser.dart';
@@ -38,6 +39,7 @@ class ApiRouter {
     http.Client? downloadClient,
     Map<String, AiProvider>? aiProviders,
     int? summarySinglePassChars,
+    int? triviaMinChars,
   }) : users = UserRepository(database),
        books = BookRepository(database),
        bookmarks = BookmarkRepository(database),
@@ -74,6 +76,14 @@ class ApiRouter {
       annotations: annotations,
       maxSinglePassChars: summarySinglePassChars ?? 400000,
     );
+    trivia = TriviaService(
+      database: database,
+      ai: ai,
+      summaries: summaries,
+      books: books,
+      annotations: annotations,
+      minChars: triviaMinChars ?? 600,
+    );
   }
 
   final ServerConfig config;
@@ -90,6 +100,7 @@ class ApiRouter {
   final http.Client _downloadClient;
   late final AiService ai;
   late final SummaryService summaries;
+  late final TriviaService trivia;
 
   static const int _maxVirtualCopyBytes = 80 * 1024 * 1024; // 80 MB
 
@@ -156,7 +167,11 @@ class ApiRouter {
       ..put('/api/settings/ai', _handleUpdateAiSettings)
       ..post('/api/settings/ai/test', _handleTestAi)
       ..get('/api/books/<bookId>/summaries', _handleListSummaries)
-      ..post('/api/books/<bookId>/summaries', _handleGenerateSummary);
+      ..post('/api/books/<bookId>/summaries', _handleGenerateSummary)
+      ..get('/api/books/<bookId>/trivia', _handleTriviaHistory)
+      ..post('/api/books/<bookId>/trivia', _handleGenerateTrivia)
+      ..get('/api/trivia/<sessionId>', _handleGetTrivia)
+      ..post('/api/trivia/<sessionId>/answers', _handleAnswerTrivia);
 
     final authedPipeline = const Pipeline()
         .addMiddleware(
@@ -903,6 +918,64 @@ class ApiRouter {
     } on AiProviderException catch (e) {
       return _jsonError(e.httpStatus, e.message, code: 'ai_${e.kind.name}');
     }
+  }
+
+  // ---------------------------------------------------------------------------
+  // Retention trivia
+  // ---------------------------------------------------------------------------
+
+  Future<Response> _handleGenerateTrivia(Request request, String bookId) async {
+    if (!_isValidUuid(bookId)) return _jsonError(400, 'Invalid book ID');
+    final payload = await _readJsonBody(request);
+    final modeRaw = payload['mode'] as String?;
+    if (!TriviaMode.values.any((m) => m.wireValue == modeRaw)) {
+      return _jsonError(400, 'mode must be pre_shelf or pre_resume');
+    }
+    try {
+      final session = await trivia.generate(
+        TenantContext.of(request),
+        bookId,
+        TriviaMode.fromWire(modeRaw),
+      );
+      return _jsonOk({'session': session.toJson()}, statusCode: 201);
+    } on SummaryUnavailableException catch (e) {
+      if (e.code == 'not_found') return _jsonError(404, e.message);
+      return _jsonError(409, e.message, code: e.code);
+    } on AiProviderException catch (e) {
+      return _jsonError(e.httpStatus, e.message, code: 'ai_${e.kind.name}');
+    }
+  }
+
+  Future<Response> _handleTriviaHistory(Request request, String bookId) async {
+    if (!_isValidUuid(bookId)) return _jsonError(400, 'Invalid book ID');
+    final sessions = await trivia.history(TenantContext.of(request), bookId);
+    if (sessions == null) return _jsonError(404, 'Book not found');
+    return _jsonOk({'sessions': sessions.map((s) => s.toJson()).toList()});
+  }
+
+  Future<Response> _handleGetTrivia(Request request, String sessionId) async {
+    if (!_isValidUuid(sessionId)) return _jsonError(400, 'Invalid quiz ID');
+    final session = await trivia.getSession(TenantContext.of(request), sessionId);
+    if (session == null) return _jsonError(404, 'Quiz not found');
+    return _jsonOk({'session': session.toJson()});
+  }
+
+  Future<Response> _handleAnswerTrivia(Request request, String sessionId) async {
+    if (!_isValidUuid(sessionId)) return _jsonError(400, 'Invalid quiz ID');
+    final payload = await _readJsonBody(request);
+    final questionId = payload['questionId'];
+    final selected = payload['selectedOptionIndex'];
+    if (questionId is! String || !_isValidUuid(questionId) || selected is! int) {
+      return _jsonError(400, 'questionId and selectedOptionIndex are required');
+    }
+    final session = await trivia.answer(
+      TenantContext.of(request),
+      sessionId,
+      questionId,
+      selected,
+    );
+    if (session == null) return _jsonError(404, 'Question not found');
+    return _jsonOk({'session': session.toJson()});
   }
 
   static Future<Response> _annotationGuard(

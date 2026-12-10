@@ -5,6 +5,9 @@ abstract class AiProvider {
 
   /// Generates text for [prompt] following [systemInstruction].
   ///
+  /// With [jsonSchema] (a JSON Schema object) the answer is JSON matching
+  /// it; callers must still validate the values.
+  ///
   /// Throws [AiProviderException] for key, quota, safety or network problems.
   Future<AiCompletion> generate({
     required String apiKey,
@@ -13,6 +16,7 @@ abstract class AiProvider {
     required String prompt,
     int? maxOutputTokens,
     double? temperature,
+    Map<String, dynamic>? jsonSchema,
   });
 }
 

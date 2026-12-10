@@ -111,6 +111,7 @@ class AiService {
     int? maxOutputTokens,
     double? temperature,
     String? modelOverride,
+    Map<String, dynamic>? jsonSchema,
   }) async {
     final row = await _readRow(tenant);
     final provider = _providers[row.provider];
@@ -138,6 +139,7 @@ class AiService {
       prompt: prompt,
       maxOutputTokens: maxOutputTokens,
       temperature: temperature,
+      jsonSchema: jsonSchema,
     );
     await _db.withTenantTx(tenant, (tx) async {
       await tx.execute(

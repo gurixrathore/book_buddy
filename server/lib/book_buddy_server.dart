@@ -31,3 +31,6 @@ export 'services/parsers/poppler_pdf_extractor.dart';
 export 'services/parsers/txt_html_parser.dart';
 export 'services/parsers/virtual_book_parser.dart';
 export 'services/storage/cover_cache_service.dart';
+export 'services/trivia/trivia_parser.dart';
+export 'services/trivia/trivia_prompts.dart';
+export 'services/trivia/trivia_service.dart';
