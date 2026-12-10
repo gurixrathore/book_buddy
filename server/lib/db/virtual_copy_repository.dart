@@ -175,8 +175,9 @@ class VirtualCopyRepository {
             end_char_offset,
             word_count,
             start_pdf_page,
-            end_pdf_page,
-            cached_full_summary
+            end_pdf_page
+            -- cached_full_summary deliberately omitted: it may describe a
+            -- chapter past the bookmark (if the bookmark moved back).
           FROM virtual_chapters
           WHERE user_id = @userId::uuid AND virtual_copy_id = @copyId::uuid
           ORDER BY chapter_index ASC

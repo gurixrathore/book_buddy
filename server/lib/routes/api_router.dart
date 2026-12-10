@@ -17,6 +17,11 @@ import '../db/bookmark_repository.dart';
 import '../db/database.dart';
 import '../db/user_repository.dart';
 import '../db/virtual_copy_repository.dart';
+import '../services/ai/ai_provider.dart';
+import '../services/ai/ai_service.dart';
+import '../services/ai/api_key_cipher.dart';
+import '../services/ai/gemini_ai_provider.dart';
+import '../services/ai/summary_service.dart';
 import '../services/discovery/book_discovery_service.dart';
 import '../services/discovery/gutendex_service.dart';
 import '../services/parsers/parsed_book_models.dart';
@@ -31,6 +36,8 @@ class ApiRouter {
     CoverCacheService? coverCacheService,
     GutendexService? gutendexService,
     http.Client? downloadClient,
+    Map<String, AiProvider>? aiProviders,
+    int? summarySinglePassChars,
   }) : users = UserRepository(database),
        books = BookRepository(database),
        bookmarks = BookmarkRepository(database),
@@ -48,7 +55,26 @@ class ApiRouter {
            BookDiscoveryService(googleBooksApiKey: config.googleBooksApiKey),
        coverCache =
            coverCacheService ??
-           CoverCacheService(storage: TenantStorage(config.storageDir));
+           CoverCacheService(storage: TenantStorage(config.storageDir)) {
+    ai = AiService(
+      database: database,
+      providers: aiProviders ?? {'gemini': GeminiAiProvider()},
+      cipher: () => ApiKeyCipher.load(
+        storageDir: config.storageDir,
+        base64Secret: config.secretKey,
+      ),
+      serverGeminiKey: config.geminiApiKey,
+    );
+    summaries = SummaryService(
+      database: database,
+      ai: ai,
+      books: books,
+      bookmarks: bookmarks,
+      virtualCopies: virtualCopies,
+      annotations: annotations,
+      maxSinglePassChars: summarySinglePassChars ?? 400000,
+    );
+  }
 
   final ServerConfig config;
   final AppDatabase database;
@@ -62,6 +88,8 @@ class ApiRouter {
   final CoverCacheService coverCache;
   final GutendexService gutendex;
   final http.Client _downloadClient;
+  late final AiService ai;
+  late final SummaryService summaries;
 
   static const int _maxVirtualCopyBytes = 80 * 1024 * 1024; // 80 MB
 
@@ -123,7 +151,12 @@ class ApiRouter {
       ..post(
         '/api/references/<referenceId>/promote',
         _handlePromoteReference,
-      );
+      )
+      ..get('/api/settings/ai', _handleGetAiSettings)
+      ..put('/api/settings/ai', _handleUpdateAiSettings)
+      ..post('/api/settings/ai/test', _handleTestAi)
+      ..get('/api/books/<bookId>/summaries', _handleListSummaries)
+      ..post('/api/books/<bookId>/summaries', _handleGenerateSummary);
 
     final authedPipeline = const Pipeline()
         .addMiddleware(
@@ -784,6 +817,94 @@ class ApiRouter {
     });
   }
 
+  // ---------------------------------------------------------------------------
+  // AI settings & summaries
+  // ---------------------------------------------------------------------------
+
+  Future<Response> _handleGetAiSettings(Request request) async {
+    final settings = await ai.getSettings(TenantContext.of(request));
+    return _jsonOk({'settings': settings.toJson()});
+  }
+
+  Future<Response> _handleUpdateAiSettings(Request request) async {
+    final payload = await _readJsonBody(request);
+    final settings = await ai.updateSettings(
+      TenantContext.of(request),
+      UpdateAiSettingsRequest.fromJson(payload),
+    );
+    return _jsonOk({'settings': settings.toJson()});
+  }
+
+  /// Always 200: the result says whether the AI answered.
+  Future<Response> _handleTestAi(Request request) async {
+    final tenant = TenantContext.of(request);
+    final model = await ai.preferredModel(tenant);
+    final watch = Stopwatch()..start();
+    try {
+      await ai.generate(
+        tenant,
+        feature: 'summary',
+        systemInstruction:
+            'You are a connection check. Follow instructions exactly.',
+        prompt: 'Reply with the single word: ready',
+      );
+      return _jsonOk({
+        'result': AiConnectionTestResult(
+          ok: true,
+          message: 'Connected to $model',
+          modelId: model,
+          latencyMs: watch.elapsedMilliseconds,
+        ).toJson(),
+      });
+    } on AiProviderException catch (e) {
+      return _jsonOk({
+        'result': AiConnectionTestResult(
+          ok: false,
+          message: e.message,
+          modelId: model,
+        ).toJson(),
+      });
+    }
+  }
+
+  Future<Response> _handleListSummaries(Request request, String bookId) async {
+    if (!_isValidUuid(bookId)) return _jsonError(400, 'Invalid book ID');
+    final items = await summaries.latest(TenantContext.of(request), bookId);
+    if (items == null) return _jsonError(404, 'Book not found');
+    return _jsonOk({'summaries': items.map((x) => x.toJson()).toList()});
+  }
+
+  Future<Response> _handleGenerateSummary(
+    Request request,
+    String bookId,
+  ) async {
+    if (!_isValidUuid(bookId)) return _jsonError(400, 'Invalid book ID');
+    final payload = await _readJsonBody(request);
+    final scopeRaw = payload['scope'] as String?;
+    if (!SummaryScope.values.any((v) => v.wireValue == scopeRaw)) {
+      return _jsonError(
+        400,
+        'scope must be one of current_chapter, up_to_bookmark, session_delta',
+      );
+    }
+    try {
+      final summary = await summaries.generate(
+        TenantContext.of(request),
+        bookId,
+        SummaryScope.fromWire(scopeRaw),
+        refresh: payload['refresh'] == true,
+      );
+      return _jsonOk({
+        'summary': summary.toJson(),
+      }, statusCode: summary.fromCache ? 200 : 201);
+    } on SummaryUnavailableException catch (e) {
+      if (e.code == 'not_found') return _jsonError(404, e.message);
+      return _jsonError(409, e.message, code: e.code);
+    } on AiProviderException catch (e) {
+      return _jsonError(e.httpStatus, e.message, code: 'ai_${e.kind.name}');
+    }
+  }
+
   static Future<Response> _annotationGuard(
     Future<Response> Function() action,
   ) async {
@@ -815,11 +936,11 @@ class ApiRouter {
     );
   }
 
-  static Response _jsonError(int statusCode, String message) {
+  static Response _jsonError(int statusCode, String message, {String? code}) {
     return Response(
       statusCode,
       headers: const {'content-type': 'application/json; charset=utf-8'},
-      body: jsonEncode({'error': message}),
+      body: jsonEncode({'error': message, 'code': ?code}),
     );
   }
 

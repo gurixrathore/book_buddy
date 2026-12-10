@@ -14,6 +14,9 @@ enum SummaryScope {
   }
 }
 
+/// A generated, spoiler-safe summary. Everything it was built from lies at
+/// or before [maxCharOffset] in the book's virtual copy (and, for
+/// [SummaryScope.sessionDelta], at or after [minCharOffset]).
 class Summary {
   const Summary({
     required this.id,
@@ -23,8 +26,14 @@ class Summary {
     required this.contentMarkdown,
     required this.createdAt,
     this.bookmarkId,
+    this.minCharOffset,
     this.maxCharOffset,
+    this.chapterIndex,
+    this.chapterTitle,
+    this.coveredChapterCount,
     this.modelId,
+    this.isStale = false,
+    this.fromCache = false,
   });
 
   final String id;
@@ -32,10 +41,24 @@ class Summary {
   final String bookId;
   final String? bookmarkId;
   final SummaryScope scope;
+  final int? minCharOffset;
   final int? maxCharOffset;
+
+  /// Chapter the summary is about (current chapter scope) or ends in.
+  final int? chapterIndex;
+  final String? chapterTitle;
+
+  /// Chapters (whole or partial) that fed the summary.
+  final int? coveredChapterCount;
   final String contentMarkdown;
   final String? modelId;
   final DateTime createdAt;
+
+  /// True when the reader's bookmark has moved since this was generated.
+  final bool isStale;
+
+  /// True when the server returned a stored summary instead of calling the AI.
+  final bool fromCache;
 
   factory Summary.fromJson(Map<String, dynamic> json) {
     return Summary(
@@ -44,10 +67,16 @@ class Summary {
       bookId: json['bookId'] as String,
       bookmarkId: json['bookmarkId'] as String?,
       scope: SummaryScope.fromWire(json['scope'] as String?),
+      minCharOffset: json['minCharOffset'] as int?,
       maxCharOffset: json['maxCharOffset'] as int?,
+      chapterIndex: json['chapterIndex'] as int?,
+      chapterTitle: json['chapterTitle'] as String?,
+      coveredChapterCount: json['coveredChapterCount'] as int?,
       contentMarkdown: json['contentMarkdown'] as String,
       modelId: json['modelId'] as String?,
       createdAt: DateTime.parse(json['createdAt'] as String),
+      isStale: json['isStale'] as bool? ?? false,
+      fromCache: json['fromCache'] as bool? ?? false,
     );
   }
 
@@ -57,10 +86,148 @@ class Summary {
     'bookId': bookId,
     'bookmarkId': bookmarkId,
     'scope': scope.wireValue,
+    'minCharOffset': minCharOffset,
     'maxCharOffset': maxCharOffset,
+    'chapterIndex': chapterIndex,
+    'chapterTitle': chapterTitle,
+    'coveredChapterCount': coveredChapterCount,
     'contentMarkdown': contentMarkdown,
     'modelId': modelId,
     'createdAt': createdAt.toUtc().toIso8601String(),
+    'isStale': isStale,
+    'fromCache': fromCache,
+  };
+
+  Summary copyWith({bool? isStale, bool? fromCache}) => Summary(
+    id: id,
+    userId: userId,
+    bookId: bookId,
+    bookmarkId: bookmarkId,
+    scope: scope,
+    minCharOffset: minCharOffset,
+    maxCharOffset: maxCharOffset,
+    chapterIndex: chapterIndex,
+    chapterTitle: chapterTitle,
+    coveredChapterCount: coveredChapterCount,
+    contentMarkdown: contentMarkdown,
+    modelId: modelId,
+    createdAt: createdAt,
+    isStale: isStale ?? this.isStale,
+    fromCache: fromCache ?? this.fromCache,
+  );
+}
+
+/// An AI model the reader can pick in Settings.
+class AiModelOption {
+  const AiModelOption({
+    required this.id,
+    required this.label,
+    required this.description,
+  });
+
+  final String id;
+  final String label;
+  final String description;
+
+  factory AiModelOption.fromJson(Map<String, dynamic> json) => AiModelOption(
+    id: json['id'] as String,
+    label: json['label'] as String? ?? json['id'] as String,
+    description: json['description'] as String? ?? '',
+  );
+
+  Map<String, dynamic> toJson() => {
+    'id': id,
+    'label': label,
+    'description': description,
+  };
+}
+
+class AiModels {
+  const AiModels._();
+
+  static const String geminiProviderId = 'gemini';
+  static const String defaultGeminiModel = 'gemini-3.7-flash';
+
+  static const List<AiModelOption> gemini = [
+    AiModelOption(
+      id: 'gemini-3.7-flash',
+      label: 'Gemini 3.7 Flash',
+      description: 'Fast and balanced. Recommended.',
+    ),
+    AiModelOption(
+      id: 'gemini-3.5-flash-lite',
+      label: 'Gemini 3.5 Flash-Lite',
+      description: 'Fastest and cheapest; shorter, simpler summaries.',
+    ),
+    AiModelOption(
+      id: 'gemini-3.1-pro-preview',
+      label: 'Gemini 3.1 Pro (preview)',
+      description: 'Most thorough; slower and costs more.',
+    ),
+  ];
+
+  static bool isKnownGeminiModel(String id) => gemini.any((m) => m.id == id);
+}
+
+/// Body of `PUT /api/settings/ai`. Omitted fields are left unchanged.
+class UpdateAiSettingsRequest {
+  const UpdateAiSettingsRequest({
+    this.preferredProvider,
+    this.preferredModel,
+    this.apiKey,
+    this.clearApiKey = false,
+  });
+
+  final String? preferredProvider;
+  final String? preferredModel;
+
+  /// A new personal API key. Never sent back by the server.
+  final String? apiKey;
+  final bool clearApiKey;
+
+  factory UpdateAiSettingsRequest.fromJson(Map<String, dynamic> json) =>
+      UpdateAiSettingsRequest(
+        preferredProvider: json['preferredProvider'] as String?,
+        preferredModel: json['preferredModel'] as String?,
+        apiKey: json['apiKey'] as String?,
+        clearApiKey: json['clearApiKey'] as bool? ?? false,
+      );
+
+  Map<String, dynamic> toJson() => {
+    'preferredProvider': ?preferredProvider,
+    'preferredModel': ?preferredModel,
+    'apiKey': ?apiKey,
+    if (clearApiKey) 'clearApiKey': true,
+  };
+}
+
+/// Result of `POST /api/settings/ai/test`.
+class AiConnectionTestResult {
+  const AiConnectionTestResult({
+    required this.ok,
+    required this.message,
+    this.modelId,
+    this.latencyMs,
+  });
+
+  final bool ok;
+  final String message;
+  final String? modelId;
+  final int? latencyMs;
+
+  factory AiConnectionTestResult.fromJson(Map<String, dynamic> json) =>
+      AiConnectionTestResult(
+        ok: json['ok'] as bool? ?? false,
+        message: json['message'] as String? ?? '',
+        modelId: json['modelId'] as String?,
+        latencyMs: json['latencyMs'] as int?,
+      );
+
+  Map<String, dynamic> toJson() => {
+    'ok': ok,
+    'message': message,
+    'modelId': modelId,
+    'latencyMs': latencyMs,
   };
 }
 
