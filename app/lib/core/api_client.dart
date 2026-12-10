@@ -1,6 +1,7 @@
 import 'package:book_buddy_shared/book_buddy_shared.dart';
 import 'package:dio/dio.dart';
 import 'package:flutter_riverpod/flutter_riverpod.dart';
+import 'package:shared_preferences/shared_preferences.dart';
 
 class ServerHealthStatus {
   const ServerHealthStatus({
@@ -98,6 +99,43 @@ abstract interface class BookBuddyApiClient {
     int chapterIndex, {
     bool readAhead = false,
   });
+
+  // Annotations & references (Milestone 5)
+  Future<List<Annotation>> listAnnotations(String bookId);
+  Future<Annotation> createAnnotation(
+    String bookId,
+    CreateAnnotationRequest request,
+  );
+
+  /// Partial update: only the keys in [patch] change.
+  Future<Annotation> updateAnnotation(
+    String bookId,
+    String annotationId,
+    Map<String, dynamic> patch,
+  );
+  Future<void> deleteAnnotation(String bookId, String annotationId);
+  Future<List<AnnotationSearchHit>> searchAnnotations({
+    String? query,
+    String? tag,
+  });
+  Future<List<ReferenceLink>> listBookReferences(String bookId);
+  Future<List<Backlink>> listBacklinks(String bookId);
+  Future<ReferenceLink> createReference(CreateReferenceRequest request);
+  Future<void> deleteReference(String referenceId);
+  Future<PromotedReference> promoteReference(String referenceId);
+}
+
+/// Result of "Add to Bookshelf" on a cited external book.
+class PromotedReference {
+  const PromotedReference({
+    required this.reference,
+    required this.book,
+    required this.alreadyOnShelf,
+  });
+
+  final ReferenceLink reference;
+  final Book book;
+  final bool alreadyOnShelf;
 }
 
 /// Extracts the server's `{"error": "..."}` message from a failed request.
@@ -123,9 +161,43 @@ String defaultServerBaseUrl() {
   return 'http://127.0.0.1:18085';
 }
 
-final serverBaseUrlProvider = StateProvider<String>(
-  (ref) => defaultServerBaseUrl(),
-);
+const serverUrlPrefsKey = 'server_base_url';
+
+/// Device storage, provided by `main()`. Null in tests and before startup,
+/// in which case settings simply aren't remembered.
+final sharedPreferencesProvider = Provider<SharedPreferences?>((ref) => null);
+
+/// Cleans up a typed server address: adds `http://` when no scheme is
+/// given and drops a trailing slash. Returns null if it isn't a usable URL.
+String? normalizeServerUrl(String input) {
+  var url = input.trim();
+  if (url.isEmpty) return null;
+  if (!url.contains('://')) url = 'http://$url';
+  while (url.endsWith('/')) {
+    url = url.substring(0, url.length - 1);
+  }
+  final uri = Uri.tryParse(url);
+  if (uri == null ||
+      !(uri.isScheme('http') || uri.isScheme('https')) ||
+      uri.host.isEmpty) {
+    return null;
+  }
+  return url;
+}
+
+/// The server address: the one saved in Settings, else the build default
+/// (USB `adb reverse` / localhost).
+final serverBaseUrlProvider = StateProvider<String>((ref) {
+  final saved = ref.watch(sharedPreferencesProvider)?.getString(serverUrlPrefsKey);
+  return (saved != null ? normalizeServerUrl(saved) : null) ??
+      defaultServerBaseUrl();
+});
+
+/// Switches the app to [url] and remembers it across restarts.
+Future<void> saveServerBaseUrl(WidgetRef ref, String url) async {
+  ref.read(serverBaseUrlProvider.notifier).state = url;
+  await ref.read(sharedPreferencesProvider)?.setString(serverUrlPrefsKey, url);
+}
 
 final apiClientProvider = Provider<BookBuddyApiClient>((ref) {
   final baseUrl = ref.watch(serverBaseUrlProvider);
@@ -165,6 +237,33 @@ final chapterSliceProvider =
       .watch(apiClientProvider)
       .getChapterSlice(key.bookId, key.chapterIndex, readAhead: key.readAhead);
 });
+
+final annotationsProvider =
+    FutureProvider.family<List<Annotation>, String>((ref, bookId) {
+  return ref.watch(apiClientProvider).listAnnotations(bookId);
+});
+
+final bookReferencesProvider =
+    FutureProvider.family<List<ReferenceLink>, String>((ref, bookId) {
+  return ref.watch(apiClientProvider).listBookReferences(bookId);
+});
+
+final backlinksProvider =
+    FutureProvider.family<List<Backlink>, String>((ref, bookId) {
+  return ref.watch(apiClientProvider).listBacklinks(bookId);
+});
+
+/// Refreshes everything that shows annotations or links for [bookId]
+/// (and, for links, the other book's backlinks).
+void invalidateNotebook(WidgetRef ref, String bookId, {String? otherBookId}) {
+  ref.invalidate(annotationsProvider(bookId));
+  ref.invalidate(bookReferencesProvider(bookId));
+  ref.invalidate(backlinksProvider(bookId));
+  if (otherBookId != null) {
+    ref.invalidate(annotationsProvider(otherBookId));
+    ref.invalidate(backlinksProvider(otherBookId));
+  }
+}
 
 final bookmarkHistoryProvider =
     FutureProvider.family<List<Bookmark>, String>((ref, bookId) {
@@ -437,6 +536,111 @@ class DioBookBuddyApiClient implements BookBuddyApiClient {
     );
     return ChapterContentSlice.fromJson(
       res.data!['chapter'] as Map<String, dynamic>,
+    );
+  }
+
+  @override
+  Future<List<Annotation>> listAnnotations(String bookId) async {
+    final res = await _dio.get<Map<String, dynamic>>(
+      '/api/books/$bookId/annotations',
+    );
+    return (res.data!['annotations'] as List<dynamic>)
+        .map((e) => Annotation.fromJson(e as Map<String, dynamic>))
+        .toList();
+  }
+
+  @override
+  Future<Annotation> createAnnotation(
+    String bookId,
+    CreateAnnotationRequest request,
+  ) async {
+    final res = await _dio.post<Map<String, dynamic>>(
+      '/api/books/$bookId/annotations',
+      data: request.toJson(),
+    );
+    return Annotation.fromJson(res.data!['annotation'] as Map<String, dynamic>);
+  }
+
+  @override
+  Future<Annotation> updateAnnotation(
+    String bookId,
+    String annotationId,
+    Map<String, dynamic> patch,
+  ) async {
+    final res = await _dio.patch<Map<String, dynamic>>(
+      '/api/books/$bookId/annotations/$annotationId',
+      data: patch,
+    );
+    return Annotation.fromJson(res.data!['annotation'] as Map<String, dynamic>);
+  }
+
+  @override
+  Future<void> deleteAnnotation(String bookId, String annotationId) async {
+    await _dio.delete<void>('/api/books/$bookId/annotations/$annotationId');
+  }
+
+  @override
+  Future<List<AnnotationSearchHit>> searchAnnotations({
+    String? query,
+    String? tag,
+  }) async {
+    final res = await _dio.get<Map<String, dynamic>>(
+      '/api/annotations/search',
+      queryParameters: {
+        if (query != null && query.trim().isNotEmpty) 'q': query.trim(),
+        if (tag != null && tag.trim().isNotEmpty) 'tag': tag.trim(),
+      },
+    );
+    return (res.data!['results'] as List<dynamic>)
+        .map((e) => AnnotationSearchHit.fromJson(e as Map<String, dynamic>))
+        .toList();
+  }
+
+  @override
+  Future<List<ReferenceLink>> listBookReferences(String bookId) async {
+    final res = await _dio.get<Map<String, dynamic>>(
+      '/api/books/$bookId/references',
+    );
+    return (res.data!['references'] as List<dynamic>)
+        .map((e) => ReferenceLink.fromJson(e as Map<String, dynamic>))
+        .toList();
+  }
+
+  @override
+  Future<List<Backlink>> listBacklinks(String bookId) async {
+    final res = await _dio.get<Map<String, dynamic>>(
+      '/api/books/$bookId/backlinks',
+    );
+    return (res.data!['backlinks'] as List<dynamic>)
+        .map((e) => Backlink.fromJson(e as Map<String, dynamic>))
+        .toList();
+  }
+
+  @override
+  Future<ReferenceLink> createReference(CreateReferenceRequest request) async {
+    final res = await _dio.post<Map<String, dynamic>>(
+      '/api/references',
+      data: request.toJson(),
+    );
+    return ReferenceLink.fromJson(res.data!['reference'] as Map<String, dynamic>);
+  }
+
+  @override
+  Future<void> deleteReference(String referenceId) async {
+    await _dio.delete<void>('/api/references/$referenceId');
+  }
+
+  @override
+  Future<PromotedReference> promoteReference(String referenceId) async {
+    final res = await _dio.post<Map<String, dynamic>>(
+      '/api/references/$referenceId/promote',
+      options: Options(receiveTimeout: const Duration(seconds: 40)),
+    );
+    final data = res.data!;
+    return PromotedReference(
+      reference: ReferenceLink.fromJson(data['reference'] as Map<String, dynamic>),
+      book: Book.fromJson(data['book'] as Map<String, dynamic>),
+      alreadyOnShelf: data['alreadyOnShelf'] as bool? ?? false,
     );
   }
 

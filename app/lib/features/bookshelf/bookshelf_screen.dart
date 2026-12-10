@@ -95,6 +95,12 @@ class _BookshelfScreenState extends ConsumerState<BookshelfScreen> {
           _HealthBadge(healthAsync: healthAsync),
           const SizedBox(width: 4),
           IconButton(
+            key: const Key('search_notes_button'),
+            tooltip: 'Search highlights & notes',
+            icon: const Icon(Icons.manage_search_rounded),
+            onPressed: () => context.push('/search-notes'),
+          ),
+          IconButton(
             tooltip: 'Scan ISBN Barcode',
             icon: const Icon(Icons.qr_code_scanner_rounded),
             onPressed: () => context.push('/add-book?tab=scan'),

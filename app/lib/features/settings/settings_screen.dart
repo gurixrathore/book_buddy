@@ -50,10 +50,17 @@ class _SettingsScreenState extends ConsumerState<SettingsScreen> {
                   ),
                   const SizedBox(height: 12),
                   TextField(
+                    key: const Key('server_url_field'),
                     controller: _urlController,
+                    keyboardType: TextInputType.url,
+                    autocorrect: false,
                     decoration: const InputDecoration(
                       labelText: 'Server Base URL',
                       hintText: 'http://127.0.0.1:18085',
+                      helperText:
+                          'Over Wi-Fi, use your computer’s network address, '
+                          'e.g. http://192.168.1.20:18085. Saved on this device.',
+                      helperMaxLines: 2,
                       border: OutlineInputBorder(),
                     ),
                   ),
@@ -80,13 +87,22 @@ class _SettingsScreenState extends ConsumerState<SettingsScreen> {
                   Row(
                     children: [
                       FilledButton.icon(
-                        onPressed: () {
-                          final trimmed = _urlController.text.trim();
-                          if (trimmed.isNotEmpty) {
-                            ref.read(serverBaseUrlProvider.notifier).state =
-                                trimmed;
-                            ref.invalidate(serverHealthProvider);
+                        key: const Key('apply_server_url'),
+                        onPressed: () async {
+                          final url = normalizeServerUrl(_urlController.text);
+                          if (url == null) {
+                            ScaffoldMessenger.of(context).showSnackBar(
+                              const SnackBar(
+                                content: Text(
+                                  'Enter an address like http://192.168.1.20:18085',
+                                ),
+                              ),
+                            );
+                            return;
                           }
+                          _urlController.text = url;
+                          await saveServerBaseUrl(ref, url);
+                          ref.invalidate(serverHealthProvider);
                         },
                         icon: const Icon(Icons.save_rounded),
                         label: const Text('Apply & Test Connection'),

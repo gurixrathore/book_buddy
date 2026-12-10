@@ -121,20 +121,21 @@ Each milestone produces a runnable, testable increment across Postgres, the thin
 - *Implementation note:* uploads are sent as raw bytes (`POST .../virtual-copy/upload?fileName=`) rather than multipart; unreadable/corrupt files return `422`.
 - **Verification:** Unit & Postgres integration tests with fixture `.epub`, `.txt`, `.html`, and `.pdf` samples verifying chapter extraction, fuzzy snippet matching, and strict substring truncation at `resolved_char_offset`.
 
-### Milestone 5 — Annotations, Line Highlights, Manual Notes & Reference Links
+### Milestone 5 — Annotations, Line Highlights, Manual Notes & Reference Links ✅
 **Goal:** Enable highlighting specific lines, layering additional annotations and standalone manual notes, and connecting passages to other books and external sources.
-- [ ] Implement Postgres endpoints for `annotations` (with GIN-indexed `tags` and `tsvector` full-text search) and `reference_links` (including bi-directional backlinks query and 1-tap external-cited-book promotion to `books`).
-- [ ] Build **Virtual Chapter Text Highlighter** in Flutter:
+- [x] Implement Postgres endpoints for `annotations` (with GIN-indexed `tags` and `tsvector` full-text search) and `reference_links` (including bi-directional backlinks query and 1-tap external-cited-book promotion to `books`).
+- [x] Build **Virtual Chapter Text Highlighter** in Flutter:
   - Lightweight, spoiler-guarded chapter text reader (fetches chapters up to `currentBookmark` by default, with an explicit toggle to read ahead).
   - Text selection toolbar to highlight specific lines with color swatches (*Amber*, *Sage*, *Sky*, *Rose*) and attach an immediate margin note.
-- [ ] Build **Physical Quote & Manual Note Composer**:
+- [x] Build **Physical Quote & Manual Note Composer**:
   - Capture a line highlight from a physical book (`highlightedText` + `pageNumber` + optional `chapterLabel`) or a standalone Markdown manual note.
   - Server auto-anchors physical quotes to exact `virtual_chapters` character spans via fuzzy snippet matching whenever a virtual copy is present (and batch-anchors existing quotes when a virtual copy is linked later).
   - Support **layered follow-up annotations** (`parentAnnotationId`) and custom `#tags`.
-- [ ] Build **Reference Links & Bi-Directional Backlinks UI**:
+- [x] Build **Reference Links & Bi-Directional Backlinks UI**:
   - Attach Shelf Book Cross-References (down to target page or target annotation), External Book Citations (with 1-tap *"Add to Bookshelf"* upgrade), and External Source URLs (`url_launcher`) with relationship badges (*Cites*, *Supports*, *Contrasts*, *Background*, *Related*).
   - Render **Backlinks** inside each book's Notebook tab, plus global cross-shelf annotation search from the Bookshelf.
 - **Verification:** Postgres integration & Flutter widget tests covering highlight creation, auto-anchoring physical quotes to virtual offsets, threaded follow-up notes, bi-directional backlinks, `tsvector` search, and promoting an external cited book onto the Bookshelf.
+- **Implementation note:** Endpoints are `GET/POST /api/books/:id/annotations`, `PATCH/DELETE /api/books/:id/annotations/:annotationId`, `GET /api/annotations/search?q=&tag=`, `POST /api/references`, `DELETE /api/references/:id`, `POST /api/references/:id/promote`, `GET /api/books/:id/references` (book-level links) and `GET /api/books/:id/backlinks`. Typed quotes anchor with tolerant matching (whole passage, else opening + closing words), preferring the occurrence nearest the quote's page; linking/replacing a virtual copy re-anchors every highlight, unlinking clears offsets. `#hashtags` in note text become tags. In the app: Notebook card on the Reading Hub → Notebook screen (search, colour/tag filters, threads, links, backlinks), Highlight/View note in the chapter text selection menu, and cross-shelf search from the Bookshelf app bar.
 
 ### Milestone 6 — Pluggable AI Engine & Spoiler-Safe Summaries
 **Goal:** Deliver chapter summaries and "all chapters up to bookmark" summaries powered by the pluggable `AiProvider` (starting with Gemini).

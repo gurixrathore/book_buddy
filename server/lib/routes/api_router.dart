@@ -11,6 +11,7 @@ import '../auth/auth_middleware.dart';
 import '../auth/tenant_context.dart';
 import '../auth/tenant_storage.dart';
 import '../config/server_config.dart';
+import '../db/annotation_repository.dart';
 import '../db/book_repository.dart';
 import '../db/bookmark_repository.dart';
 import '../db/database.dart';
@@ -34,6 +35,11 @@ class ApiRouter {
        books = BookRepository(database),
        bookmarks = BookmarkRepository(database),
        virtualCopies = VirtualCopyRepository(database),
+       annotations = AnnotationRepository(
+         database,
+         VirtualCopyRepository(database),
+         BookRepository(database),
+       ),
        storage = TenantStorage(config.storageDir),
        gutendex = gutendexService ?? GutendexService(),
        _downloadClient = downloadClient ?? http.Client(),
@@ -50,6 +56,7 @@ class ApiRouter {
   final BookRepository books;
   final BookmarkRepository bookmarks;
   final VirtualCopyRepository virtualCopies;
+  final AnnotationRepository annotations;
   final TenantStorage storage;
   final BookDiscoveryService discovery;
   final CoverCacheService coverCache;
@@ -97,6 +104,25 @@ class ApiRouter {
       ..get(
         '/api/books/<bookId>/chapters/<chapterIndex>',
         _handleGetChapterSlice,
+      )
+      ..get('/api/books/<bookId>/annotations', _handleListAnnotations)
+      ..post('/api/books/<bookId>/annotations', _handleCreateAnnotation)
+      ..patch(
+        '/api/books/<bookId>/annotations/<annotationId>',
+        _handleUpdateAnnotation,
+      )
+      ..delete(
+        '/api/books/<bookId>/annotations/<annotationId>',
+        _handleDeleteAnnotation,
+      )
+      ..get('/api/annotations/search', _handleSearchAnnotations)
+      ..get('/api/books/<bookId>/references', _handleListBookReferences)
+      ..get('/api/books/<bookId>/backlinks', _handleBacklinks)
+      ..post('/api/references', _handleCreateReference)
+      ..delete('/api/references/<referenceId>', _handleDeleteReference)
+      ..post(
+        '/api/references/<referenceId>/promote',
+        _handlePromoteReference,
       );
 
     final authedPipeline = const Pipeline()
@@ -494,6 +520,8 @@ class ApiRouter {
       originUri: originUri,
     );
     if (overview == null) return _jsonError(404, 'Book not found');
+    // Place highlights typed from the physical book into the new text.
+    await annotations.reanchorBook(tenant, bookId);
     return _jsonOk({'overview': overview.toJson()}, statusCode: 201);
   }
 
@@ -505,6 +533,7 @@ class ApiRouter {
     final tenant = TenantContext.of(request);
     final deleted = await virtualCopies.deleteVirtualCopy(tenant, bookId);
     if (!deleted) return _jsonError(404, 'No virtual copy linked');
+    await annotations.clearAnchors(tenant, bookId);
     return _jsonOk({'deleted': true});
   }
 
@@ -565,6 +594,204 @@ class ApiRouter {
     );
     if (slice == null) return _jsonError(404, 'Chapter not found');
     return _jsonOk({'chapter': slice.toJson()});
+  }
+
+  // ---------------------------------------------------------------------------
+  // Annotations, references & backlinks
+  // ---------------------------------------------------------------------------
+
+  Future<Response> _handleListAnnotations(Request request, String bookId) async {
+    if (!_isValidUuid(bookId)) return _jsonError(400, 'Invalid book ID');
+    final params = request.url.queryParameters;
+    final items = await annotations.listForBook(
+      TenantContext.of(request),
+      bookId,
+      query: params['q'],
+      tag: params['tag'],
+      color: HighlightColor.fromWire(params['color']),
+    );
+    if (items == null) return _jsonError(404, 'Book not found');
+    return _jsonOk({'annotations': items.map((a) => a.toJson()).toList()});
+  }
+
+  Future<Response> _handleCreateAnnotation(Request request, String bookId) async {
+    if (!_isValidUuid(bookId)) return _jsonError(400, 'Invalid book ID');
+    final payload = await _readJsonBody(request);
+    final parentId = payload['parentAnnotationId'] as String?;
+    if (parentId != null && !_isValidUuid(parentId)) {
+      return _jsonError(400, 'Invalid parent annotation ID');
+    }
+    return _annotationGuard(() async {
+      final created = await annotations.create(
+        TenantContext.of(request),
+        bookId,
+        CreateAnnotationRequest.fromJson(payload),
+      );
+      if (created == null) return _jsonError(404, 'Book not found');
+      return _jsonOk({'annotation': created.toJson()}, statusCode: 201);
+    });
+  }
+
+  Future<Response> _handleUpdateAnnotation(
+    Request request,
+    String bookId,
+    String annotationId,
+  ) async {
+    if (!_isValidUuid(bookId) || !_isValidUuid(annotationId)) {
+      return _jsonError(400, 'Invalid ID');
+    }
+    final payload = await _readJsonBody(request);
+    return _annotationGuard(() async {
+      final updated = await annotations.update(
+        TenantContext.of(request),
+        bookId,
+        annotationId,
+        payload,
+      );
+      if (updated == null) return _jsonError(404, 'Annotation not found');
+      return _jsonOk({'annotation': updated.toJson()});
+    });
+  }
+
+  Future<Response> _handleDeleteAnnotation(
+    Request request,
+    String bookId,
+    String annotationId,
+  ) async {
+    if (!_isValidUuid(bookId) || !_isValidUuid(annotationId)) {
+      return _jsonError(400, 'Invalid ID');
+    }
+    final ok = await annotations.delete(
+      TenantContext.of(request),
+      bookId,
+      annotationId,
+    );
+    if (!ok) return _jsonError(404, 'Annotation not found');
+    return _jsonOk({'deleted': true});
+  }
+
+  Future<Response> _handleSearchAnnotations(Request request) async {
+    final params = request.url.queryParameters;
+    final q = params['q']?.trim() ?? '';
+    final tag = params['tag']?.trim() ?? '';
+    final color = HighlightColor.fromWire(params['color']);
+    if (q.isEmpty && tag.isEmpty && color == null) {
+      return _jsonOk({'results': const []});
+    }
+    final hits = await annotations.search(
+      TenantContext.of(request),
+      query: q,
+      tag: tag.isEmpty ? null : tag,
+      color: color,
+    );
+    return _jsonOk({'results': hits.map((h) => h.toJson()).toList()});
+  }
+
+  Future<Response> _handleListBookReferences(
+    Request request,
+    String bookId,
+  ) async {
+    if (!_isValidUuid(bookId)) return _jsonError(400, 'Invalid book ID');
+    final refs = await annotations.listBookReferences(
+      TenantContext.of(request),
+      bookId,
+    );
+    if (refs == null) return _jsonError(404, 'Book not found');
+    return _jsonOk({'references': refs.map((r) => r.toJson()).toList()});
+  }
+
+  Future<Response> _handleBacklinks(Request request, String bookId) async {
+    if (!_isValidUuid(bookId)) return _jsonError(400, 'Invalid book ID');
+    final links = await annotations.backlinks(TenantContext.of(request), bookId);
+    if (links == null) return _jsonError(404, 'Book not found');
+    return _jsonOk({'backlinks': links.map((b) => b.toJson()).toList()});
+  }
+
+  Future<Response> _handleCreateReference(Request request) async {
+    final payload = await _readJsonBody(request);
+    final req = CreateReferenceRequest.fromJson(payload);
+    for (final id in [
+      req.sourceBookId,
+      ?req.sourceAnnotationId,
+      ?req.targetBookId,
+      ?req.targetAnnotationId,
+    ]) {
+      if (!_isValidUuid(id)) return _jsonError(400, 'Invalid ID: $id');
+    }
+    return _annotationGuard(() async {
+      final link = await annotations.createReference(
+        TenantContext.of(request),
+        req,
+      );
+      return _jsonOk({'reference': link.toJson()}, statusCode: 201);
+    });
+  }
+
+  Future<Response> _handleDeleteReference(
+    Request request,
+    String referenceId,
+  ) async {
+    if (!_isValidUuid(referenceId)) return _jsonError(400, 'Invalid ID');
+    final ok = await annotations.deleteReference(
+      TenantContext.of(request),
+      referenceId,
+    );
+    if (!ok) return _jsonError(404, 'Reference not found');
+    return _jsonOk({'deleted': true});
+  }
+
+  Future<Response> _handlePromoteReference(
+    Request request,
+    String referenceId,
+  ) async {
+    if (!_isValidUuid(referenceId)) return _jsonError(400, 'Invalid ID');
+    final tenant = TenantContext.of(request);
+    final ref = await annotations.getReference(tenant, referenceId);
+    if (ref == null) return _jsonError(404, 'Reference not found');
+
+    // Fill in cover/page count from the catalog when we can.
+    DiscoveredBook? details;
+    try {
+      if (ref.externalIsbn != null) {
+        details = await discovery.lookupByIsbn(ref.externalIsbn!);
+      }
+    } catch (_) {
+      details = null; // Catalog lookup is best-effort.
+    }
+
+    return _annotationGuard(() async {
+      final result = await annotations.promoteExternalBook(
+        tenant,
+        referenceId,
+        details: details,
+      );
+      if (result == null) return _jsonError(404, 'Reference not found');
+      var book = result.book;
+      if (!result.alreadyOnShelf &&
+          book.coverUrl != null &&
+          book.coverUrl!.isNotEmpty) {
+        final cached = await coverCache.getOrDownloadCover(tenant, book);
+        if (cached != null) {
+          await books.updateCachedCoverPath(tenant, book.id, cached.file.path);
+          book = (await books.getBookById(tenant, book.id)) ?? book;
+        }
+      }
+      return _jsonOk({
+        'reference': result.link.toJson(),
+        'book': book.toJson(),
+        'alreadyOnShelf': result.alreadyOnShelf,
+      });
+    });
+  }
+
+  static Future<Response> _annotationGuard(
+    Future<Response> Function() action,
+  ) async {
+    try {
+      return await action();
+    } on AnnotationValidationException catch (e) {
+      return _jsonError(422, e.message);
+    }
   }
 
   static bool _isValidUuid(String id) => _uuidPattern.hasMatch(id);
