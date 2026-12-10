@@ -1,3 +1,4 @@
+import 'dart:async';
 import 'dart:io';
 
 import 'package:book_buddy_server/book_buddy_server.dart';
@@ -20,6 +21,14 @@ Future<void> main() async {
   if (applied.isNotEmpty) {
     stdout.writeln('Applied database migrations: ${applied.join(', ')}');
   }
+
+  // Section headings for books imported before they were recorded; runs
+  // in the background so the server starts listening straight away.
+  unawaited(
+    HeadingBackfill(database).run().catchError((Object e) {
+      stdout.writeln('Section headings backfill failed: $e');
+    }),
+  );
 
   final apiRouter = ApiRouter(config: config, database: database);
   final server = await shelf_io.serve(

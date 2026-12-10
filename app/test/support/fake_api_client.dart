@@ -275,6 +275,9 @@ class FakeBookBuddyApiClient implements BookBuddyApiClient {
     'The miller was her long-lost father all along.',
   ];
   final Map<String, VirtualCopyOverview> copies = {};
+
+  /// Chapters served exactly as given (e.g. long text with headings).
+  final Map<int, ChapterContentSlice> sliceOverrides = {};
   int _cutoff = 0;
 
   List<FreeEbookCandidate> freeEbooks = const [
@@ -437,6 +440,8 @@ class FakeBookBuddyApiClient implements BookBuddyApiClient {
     int chapterIndex, {
     bool readAhead = false,
   }) async {
+    final override = sliceOverrides[chapterIndex];
+    if (override != null) return override;
     final ch = _buildOverview(bookId).chapters[chapterIndex];
     final text = chapterTexts[chapterIndex];
     final locked = !readAhead && _cutoff <= ch.startCharOffset;

@@ -24,6 +24,8 @@ export 'services/alignment/bookmark_position_resolver.dart';
 export 'services/discovery/book_discovery_service.dart';
 export 'services/discovery/gutendex_service.dart';
 export 'services/parsers/epub_parser.dart';
+export 'services/parsers/heading_backfill.dart';
+export 'services/parsers/heading_locator.dart';
 export 'services/parsers/parsed_book_models.dart';
 export 'services/parsers/pdf_layout.dart';
 export 'services/parsers/pdf_parser.dart';

@@ -99,6 +99,45 @@ class VirtualCopy {
   };
 }
 
+/// A section heading inside a chapter, e.g. "Who Should Read this Book?".
+/// Offsets are book-wide character offsets, like the chapter's own.
+class ChapterHeading {
+  const ChapterHeading({
+    required this.title,
+    required this.level,
+    required this.startCharOffset,
+    required this.endCharOffset,
+  });
+
+  final String title;
+
+  /// 1 for a section, 2 for a sub-section, 3 below that.
+  final int level;
+  final int startCharOffset;
+  final int endCharOffset;
+
+  factory ChapterHeading.fromJson(Map<String, dynamic> json) {
+    return ChapterHeading(
+      title: json['title'] as String,
+      level: json['level'] as int,
+      startCharOffset: json['startCharOffset'] as int,
+      endCharOffset: json['endCharOffset'] as int,
+    );
+  }
+
+  Map<String, dynamic> toJson() => {
+    'title': title,
+    'level': level,
+    'startCharOffset': startCharOffset,
+    'endCharOffset': endCharOffset,
+  };
+
+  static List<ChapterHeading> listFromJson(Object? json) => [
+    for (final h in (json as List<dynamic>? ?? const []))
+      ChapterHeading.fromJson(h as Map<String, dynamic>),
+  ];
+}
+
 class VirtualChapter {
   const VirtualChapter({
     required this.id,
@@ -113,6 +152,7 @@ class VirtualChapter {
     this.endPdfPage,
     this.extractedText,
     this.cachedFullSummary,
+    this.headings = const [],
   });
 
   final String id;
@@ -128,6 +168,9 @@ class VirtualChapter {
   final String? extractedText;
   final String? cachedFullSummary;
 
+  /// Section headings inside the chapter, in reading order.
+  final List<ChapterHeading> headings;
+
   factory VirtualChapter.fromJson(Map<String, dynamic> json) {
     return VirtualChapter(
       id: json['id'] as String,
@@ -142,6 +185,7 @@ class VirtualChapter {
       endPdfPage: json['endPdfPage'] as int?,
       extractedText: json['extractedText'] as String?,
       cachedFullSummary: json['cachedFullSummary'] as String?,
+      headings: ChapterHeading.listFromJson(json['headings']),
     );
   }
 
@@ -158,6 +202,7 @@ class VirtualChapter {
     'endPdfPage': endPdfPage,
     'extractedText': extractedText,
     'cachedFullSummary': cachedFullSummary,
+    'headings': [for (final h in headings) h.toJson()],
   };
 }
 
@@ -300,6 +345,7 @@ class ChapterContentSlice {
     required this.startCharOffset,
     required this.visibleEndCharOffset,
     required this.fullEndCharOffset,
+    this.headings = const [],
   });
 
   final int chapterIndex;
@@ -311,6 +357,10 @@ class ChapterContentSlice {
   final int visibleEndCharOffset;
   final int fullEndCharOffset;
 
+  /// Section headings within the visible text only (none past the
+  /// bookmark when spoiler-safe).
+  final List<ChapterHeading> headings;
+
   factory ChapterContentSlice.fromJson(Map<String, dynamic> json) {
     return ChapterContentSlice(
       chapterIndex: json['chapterIndex'] as int,
@@ -321,6 +371,7 @@ class ChapterContentSlice {
       startCharOffset: json['startCharOffset'] as int,
       visibleEndCharOffset: json['visibleEndCharOffset'] as int,
       fullEndCharOffset: json['fullEndCharOffset'] as int,
+      headings: ChapterHeading.listFromJson(json['headings']),
     );
   }
 
@@ -333,5 +384,6 @@ class ChapterContentSlice {
     'startCharOffset': startCharOffset,
     'visibleEndCharOffset': visibleEndCharOffset,
     'fullEndCharOffset': fullEndCharOffset,
+    'headings': [for (final h in headings) h.toJson()],
   };
 }

@@ -63,9 +63,13 @@ class _Para {
 }
 
 class _CleanPage {
-  _CleanPage(this.body, this.footnotes);
+  _CleanPage(this.body, this.footnotes, this.largeLines);
   final List<_Para> body;
   final List<_Para> footnotes;
+
+  /// Short blocks set in noticeably larger type than the body text: likely
+  /// headings. [size] is the line height.
+  final List<({String text, double size})> largeLines;
 }
 
 class PdfLayoutCleaner {
@@ -88,6 +92,17 @@ class PdfLayoutCleaner {
   static final RegExp _tocLeader = RegExp(r'(?:\s*\.){4,}\s*(\d{1,4})?\s*$');
   static final RegExp _lineEndHyphen = RegExp(r'([\p{L}]+)[‐­-]$', unicode: true);
   static final RegExp _wordToken = RegExp(r'[\p{L}]+(?:-[\p{L}]+)*', unicode: true);
+
+  /// Short lines set in larger type than the body text on pages
+  /// [firstPage]..[lastPage], in reading order: likely headings, for PDFs
+  /// whose bookmarks don't list sections.
+  List<({String text, double size})> largeLinesForPages(
+    int firstPage,
+    int lastPage,
+  ) => [
+    for (var p = firstPage; p <= lastPage; p++)
+      if (p >= 1 && p <= _cleaned.length) ..._cleaned[p - 1].largeLines,
+  ];
 
   /// Reading text for PDF pages [firstPage]..[lastPage] (1-based, inclusive).
   /// Paragraphs are separated by a blank line.
@@ -171,6 +186,7 @@ class PdfLayoutCleaner {
   ) {
     final body = <({String text, int rows, bool code})>[];
     final footnotes = <_Para>[];
+    final largeLines = <({String text, double size})>[];
     for (final block in page.blocks) {
       final lines = block.lines.where((l) => !furniture.contains(l)).toList();
       if (lines.isEmpty) continue;
@@ -180,6 +196,14 @@ class PdfLayoutCleaner {
       if (text.isEmpty) continue;
 
       final heights = lines.map((l) => l.height).toList()..sort();
+      final medianHeight = heights[heights.length ~/ 2];
+      if (bodyHeight > 0 &&
+          !code &&
+          rows.length <= 2 &&
+          _wordCount(text) <= 15 &&
+          medianHeight >= bodyHeight * 1.2) {
+        largeLines.add((text: text, size: medianHeight));
+      }
       final isFootnote =
           bodyHeight > 0 &&
           heights[heights.length ~/ 2] < bodyHeight * 0.85 &&
@@ -208,6 +232,7 @@ class PdfLayoutCleaner {
     return _CleanPage(
       [for (final b in _dropDiagramLabels(body)) _Para(b.text)],
       footnotes,
+      largeLines,
     );
   }
 

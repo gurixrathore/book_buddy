@@ -1,17 +1,23 @@
 import 'package:book_buddy_shared/book_buddy_shared.dart';
 
+import 'heading_locator.dart';
+
 class RawChapterDraft {
   const RawChapterDraft({
     required this.title,
     required this.text,
     this.startPdfPage,
     this.endPdfPage,
+    this.headingHints = const [],
   });
 
   final String title;
   final String text;
   final int? startPdfPage;
   final int? endPdfPage;
+
+  /// Section headings inside the chapter, in reading order.
+  final List<HeadingHint> headingHints;
 }
 
 class ParsedChapterRecord {
@@ -24,6 +30,7 @@ class ParsedChapterRecord {
     required this.wordCount,
     this.startPdfPage,
     this.endPdfPage,
+    this.headings = const [],
   });
 
   final int chapterIndex;
@@ -34,6 +41,9 @@ class ParsedChapterRecord {
   final int wordCount;
   final int? startPdfPage;
   final int? endPdfPage;
+
+  /// Section headings, with offsets relative to [extractedText].
+  final List<LocatedHeading> headings;
 }
 
 class ParsedVirtualBook {
@@ -80,6 +90,7 @@ class ParsedVirtualBook {
           wordCount: words,
           startPdfPage: draft.startPdfPage,
           endPdfPage: draft.endPdfPage,
+          headings: locateHeadings(cleaned, draft.headingHints),
         ),
       );
 

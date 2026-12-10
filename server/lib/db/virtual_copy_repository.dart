@@ -1,3 +1,4 @@
+import 'dart:convert';
 import 'dart:io';
 
 import 'package:book_buddy_shared/book_buddy_shared.dart';
@@ -96,7 +97,8 @@ class VirtualCopyRepository {
               word_count,
               start_pdf_page,
               end_pdf_page,
-              extracted_text
+              extracted_text,
+              headings
             ) VALUES (
               @userId::uuid,
               @copyId::uuid,
@@ -107,7 +109,8 @@ class VirtualCopyRepository {
               @wordCount,
               @startPdfPage,
               @endPdfPage,
-              @extractedText
+              @extractedText,
+              @headings::jsonb
             )
           '''),
           parameters: {
@@ -121,6 +124,7 @@ class VirtualCopyRepository {
             'startPdfPage': ch.startPdfPage,
             'endPdfPage': ch.endPdfPage,
             'extractedText': ch.extractedText,
+            'headings': jsonEncode([for (final h in ch.headings) h.toJson()]),
           },
         );
       }
@@ -286,7 +290,8 @@ class VirtualCopyRepository {
             vc_ch.start_pdf_page,
             vc_ch.end_pdf_page,
             vc_ch.extracted_text,
-            vc_ch.cached_full_summary
+            vc_ch.cached_full_summary,
+            vc_ch.headings
           FROM virtual_chapters vc_ch
           JOIN virtual_copies vc ON vc.id = vc_ch.virtual_copy_id
           WHERE vc.user_id = @userId::uuid
@@ -320,7 +325,8 @@ class VirtualCopyRepository {
             vc_ch.start_pdf_page,
             vc_ch.end_pdf_page,
             vc_ch.extracted_text,
-            vc_ch.cached_full_summary
+            vc_ch.cached_full_summary,
+            vc_ch.headings
           FROM virtual_chapters vc_ch
           JOIN virtual_copies vc ON vc.id = vc_ch.virtual_copy_id
           WHERE vc.user_id = @userId::uuid
@@ -604,6 +610,22 @@ class VirtualCopyRepository {
       endPdfPage: m['end_pdf_page'] as int?,
       extractedText: includeText ? m['extracted_text'] as String? : null,
       cachedFullSummary: m['cached_full_summary'] as String?,
+      headings: _headingsFrom(m['headings'], m['start_char_offset'] as int),
     );
+  }
+
+  /// Stored chapter-relative headings → book-wide [ChapterHeading]s.
+  static List<ChapterHeading> _headingsFrom(Object? raw, int chapterStart) {
+    final list = raw is String ? jsonDecode(raw) : raw;
+    if (list is! List) return const [];
+    return [
+      for (final h in list.cast<Map<String, dynamic>>())
+        ChapterHeading(
+          title: h['title'] as String,
+          level: h['level'] as int,
+          startCharOffset: chapterStart + (h['start'] as int),
+          endCharOffset: chapterStart + (h['end'] as int),
+        ),
+    ];
   }
 }

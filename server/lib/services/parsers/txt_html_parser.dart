@@ -2,6 +2,7 @@ import 'package:book_buddy_shared/book_buddy_shared.dart';
 import 'package:html/dom.dart' as dom;
 import 'package:html/parser.dart' as html_parser;
 
+import 'heading_locator.dart';
 import 'parsed_book_models.dart';
 
 class TxtHtmlParser {
@@ -108,6 +109,7 @@ class TxtHtmlParser {
         ? doc.querySelector('title')!.text.trim()
         : 'Opening';
     final buffer = StringBuffer();
+    var hints = <HeadingHint>[];
 
     void walk(dom.Node node) {
       if (node is dom.Element) {
@@ -126,8 +128,13 @@ class TxtHtmlParser {
             ).trim();
             if (accumulated.length >= 160) {
               drafts.add(
-                RawChapterDraft(title: currentTitle, text: accumulated),
+                RawChapterDraft(
+                  title: currentTitle,
+                  text: accumulated,
+                  headingHints: hints,
+                ),
               );
+              hints = [];
               buffer.clear();
               currentTitle = headingText;
               return;
@@ -135,6 +142,14 @@ class TxtHtmlParser {
               currentTitle = headingText;
               return;
             }
+          }
+        }
+        // A heading that didn't start a chapter is a section inside it.
+        final sectionLevel = _sectionLevels[tag];
+        if (sectionLevel != null) {
+          final headingText = node.text.replaceAll(RegExp(r'\s+'), ' ').trim();
+          if (headingText.isNotEmpty) {
+            hints.add(HeadingHint(headingText, sectionLevel));
           }
         }
 
@@ -169,7 +184,13 @@ class TxtHtmlParser {
 
     final trailing = stripGutenbergBoilerplate(buffer.toString()).trim();
     if (trailing.isNotEmpty) {
-      drafts.add(RawChapterDraft(title: currentTitle, text: trailing));
+      drafts.add(
+        RawChapterDraft(
+          title: currentTitle,
+          text: trailing,
+          headingHints: hints,
+        ),
+      );
     }
 
     if (drafts.isEmpty) {
@@ -191,9 +212,8 @@ class TxtHtmlParser {
   }
 
   /// Extracts clean readable text from a single XHTML chapter inside an EPUB.
-  static ({String? detectedHeading, String text}) extractXhtmlChapterText(
-    String rawXhtml,
-  ) {
+  static ({String? detectedHeading, String text, List<HeadingHint> hints})
+  extractXhtmlChapterText(String rawXhtml) {
     final doc = html_parser.parse(rawXhtml);
     for (final selector in const ['script', 'style', 'noscript', 'head']) {
       for (final el in doc.querySelectorAll(selector)) {
@@ -209,9 +229,24 @@ class TxtHtmlParser {
       }
     }
 
+    // Every heading after the chapter's own title is a section, one level
+    // per heading tag below the title's.
+    final hints = <HeadingHint>[];
+    int? titleTag;
+    for (final h in doc.querySelectorAll('h1, h2, h3, h4')) {
+      final text = h.text.replaceAll(RegExp(r'\s+'), ' ').trim();
+      if (text.isEmpty) continue;
+      final tag = int.parse(h.localName!.substring(1));
+      if (titleTag == null) {
+        titleTag = tag;
+        continue;
+      }
+      hints.add(HeadingHint(text, (tag - titleTag).clamp(1, 3)));
+    }
+
     final body = doc.body;
     if (body == null) {
-      return (detectedHeading: heading, text: '');
+      return (detectedHeading: heading, text: '', hints: hints);
     }
 
     final buffer = StringBuffer();
@@ -245,6 +280,7 @@ class TxtHtmlParser {
     return (
       detectedHeading: heading,
       text: ParsedVirtualBook.normalizeExtractedText(buffer.toString()),
+      hints: hints,
     );
   }
 
@@ -268,6 +304,10 @@ class TxtHtmlParser {
     }
     return drafts;
   }
+
+  /// Section level for headings inside an HTML chapter (h1/h2 normally
+  /// start chapters).
+  static const _sectionLevels = {'h1': 1, 'h2': 1, 'h3': 1, 'h4': 2};
 
   static String _prettifyHeading(String raw) {
     return raw.replaceAll(RegExp(r'\s+'), ' ').trim();
