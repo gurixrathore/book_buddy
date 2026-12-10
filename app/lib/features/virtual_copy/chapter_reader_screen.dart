@@ -31,7 +31,15 @@ class _ChapterReaderScreenState extends ConsumerState<ChapterReaderScreen> {
   bool _readAhead = false;
   final _scroll = ScrollController();
   final _listKey = GlobalKey();
-  final _textKey = GlobalKey();
+
+  /// One per block of text between pictures, in order.
+  final _textKeys = <GlobalKey>[];
+  GlobalKey _textKeyAt(int i) {
+    while (_textKeys.length <= i) {
+      _textKeys.add(GlobalKey());
+    }
+    return _textKeys[i];
+  }
 
   @override
   void dispose() {
@@ -39,8 +47,8 @@ class _ChapterReaderScreenState extends ConsumerState<ChapterReaderScreen> {
     super.dispose();
   }
 
-  /// The laid-out chapter text, for finding where a heading sits.
-  RenderEditable? _textBox() {
+  /// The laid-out text of block [i], for finding where a heading sits.
+  RenderEditable? _textBox(int i) {
     RenderEditable? find(RenderObject? node) {
       if (node is RenderEditable) return node;
       RenderEditable? found;
@@ -48,19 +56,27 @@ class _ChapterReaderScreenState extends ConsumerState<ChapterReaderScreen> {
       return found;
     }
 
-    return find(_textKey.currentContext?.findRenderObject());
+    return i < _textKeys.length
+        ? find(_textKeys[i].currentContext?.findRenderObject())
+        : null;
   }
 
   /// Scroll offset that puts [heading] at the top of the reader, or null
   /// if the text isn't laid out yet.
   double? _scrollOffsetOf(ChapterContentSlice slice, ChapterHeading heading) {
-    final text = _textBox();
+    final at = heading.startCharOffset - slice.startCharOffset;
+    final blocks = _textBlocks(slice);
+    final i = blocks.lastIndexWhere((b) => b.from <= at);
+    if (i < 0) return null;
+    final text = _textBox(i);
     final list = _listKey.currentContext?.findRenderObject();
     if (text == null || list is! RenderBox || !_scroll.hasClients) {
       return null;
     }
     final caret = text.getLocalRectForCaret(
-      TextPosition(offset: heading.startCharOffset - slice.startCharOffset),
+      TextPosition(
+        offset: (at - blocks[i].from).clamp(0, blocks[i].to - blocks[i].from),
+      ),
     );
     final top = text.localToGlobal(caret.topLeft).dy;
     final listTop = list.localToGlobal(Offset.zero).dy;
@@ -157,9 +173,12 @@ class _ChapterReaderScreenState extends ConsumerState<ChapterReaderScreen> {
     List<Annotation> highlights,
     TextStyle? style,
     bool dark,
-    TextTheme textTheme,
-  ) {
+    TextTheme textTheme, {
+    int from = 0,
+    int? to,
+  }) {
     final text = slice.visibleText;
+    final end = to ?? text.length;
     final ranges = <({int start, int end, TextStyle style})>[];
     void add(int start, int end, TextStyle style) {
       start = start.clamp(0, text.length);
@@ -167,6 +186,14 @@ class _ChapterReaderScreenState extends ConsumerState<ChapterReaderScreen> {
       if (end > start) ranges.add((start: start, end: end, style: style));
     }
 
+    // The book's own styling first, so headings and highlights win.
+    for (final r in slice.styles) {
+      add(
+        r.startCharOffset - slice.startCharOffset,
+        r.endCharOffset - slice.startCharOffset,
+        _bookStyle(r.kind, style),
+      );
+    }
     for (final h in slice.headings) {
       final start = h.startCharOffset - slice.startCharOffset;
       final end = h.endCharOffset - slice.startCharOffset;
@@ -206,10 +233,12 @@ class _ChapterReaderScreenState extends ConsumerState<ChapterReaderScreen> {
     }
 
     // Cut the text wherever a range starts or ends, and give each piece
-    // every style that covers it.
-    final cuts = {0, text.length, for (final r in ranges) ...[r.start, r.end]}
-        .toList()
-      ..sort();
+    // every style that covers it. Only [from]..[end] is built.
+    final cuts = {
+      from,
+      end,
+      for (final r in ranges) ...[r.start, r.end],
+    }.where((c) => c >= from && c <= end).toList()..sort();
     final children = <TextSpan>[];
     for (var k = 0; k + 1 < cuts.length; k++) {
       final a = cuts[k];
@@ -226,21 +255,41 @@ class _ChapterReaderScreenState extends ConsumerState<ChapterReaderScreen> {
     return TextSpan(style: style, children: children);
   }
 
+  /// Bold, italic, underlined or code text, as the book sets it. Code is a
+  /// little smaller, as monospaced type looks larger than body type.
+  static TextStyle _bookStyle(TextStyleKind kind, TextStyle? body) =>
+      switch (kind) {
+        TextStyleKind.bold => const TextStyle(fontWeight: FontWeight.w700),
+        TextStyleKind.italic => const TextStyle(fontStyle: FontStyle.italic),
+        TextStyleKind.underline => const TextStyle(
+          decoration: TextDecoration.underline,
+        ),
+        TextStyleKind.code => TextStyle(
+          fontFamily: 'monospace',
+          fontFamilyFallback: const ['Menlo', 'Roboto Mono', 'Courier'],
+          fontSize: (body?.fontSize ?? 16) * 0.9,
+        ),
+      };
+
   static TextStyle _headingStyle(int level, TextTheme textTheme) {
-    final base = switch (level) {
-      1 => textTheme.titleLarge?.copyWith(fontSize: 22),
-      2 => textTheme.titleMedium?.copyWith(fontSize: 19),
-      _ => textTheme.titleSmall?.copyWith(fontSize: 17),
+    // Each level a step down: size, then weight, then italics.
+    final (base, weight) = switch (level) {
+      1 => (textTheme.titleLarge?.copyWith(fontSize: 22), FontWeight.w800),
+      2 => (textTheme.titleMedium?.copyWith(fontSize: 19.5), FontWeight.w700),
+      3 => (textTheme.titleSmall?.copyWith(fontSize: 18), FontWeight.w700),
+      _ => (
+        textTheme.titleSmall?.copyWith(fontSize: 17, fontStyle: FontStyle.italic),
+        FontWeight.w600,
+      ),
     };
-    return (base ?? const TextStyle()).copyWith(
-      fontWeight: level == 1 ? FontWeight.w800 : FontWeight.w700,
-      height: 1.3,
-    );
+    return (base ?? const TextStyle()).copyWith(fontWeight: weight, height: 1.3);
   }
 
+  /// [base]: where [editable]'s text starts in the chapter's visible text.
   Future<void> _highlightSelection(
     ChapterContentSlice slice,
     EditableTextState editable,
+    int base,
   ) async {
     final value = editable.textEditingValue;
     final sel = value.selection;
@@ -262,8 +311,8 @@ class _ChapterReaderScreenState extends ConsumerState<ChapterReaderScreen> {
       bookId: widget.bookId,
       mode: VirtualHighlightMode(
         text: text.substring(start, end),
-        startCharOffset: slice.startCharOffset + start,
-        endCharOffset: slice.startCharOffset + end,
+        startCharOffset: slice.startCharOffset + base + start,
+        endCharOffset: slice.startCharOffset + base + end,
         chapterIndex: slice.chapterIndex,
       ),
     );
@@ -324,6 +373,209 @@ class _ChapterReaderScreenState extends ConsumerState<ChapterReaderScreen> {
             );
           },
         ),
+      ),
+    );
+  }
+
+  /// A list item: optional tabs (one per level below the first), a
+  /// bullet or number, then the item's text.
+  static final _listItem = RegExp(
+    r'^ *(\t*) *(?:([•◦▪‣·●○■])|(\d{1,3}[.)])) +(?=\S)',
+  );
+
+  /// A later paragraph of a list item: tabs only.
+  static final _listContinuation = RegExp(r'^ *(\t+) *(?=\S)');
+
+  static final _paragraph = RegExp(r'[^\n](?:[^\n]|\n(?!\n))*');
+
+  /// The visible text cut into blocks: runs of ordinary paragraphs, and
+  /// each list item on its own (to indent it under its marker). Pictures
+  /// go above the block they come before; a last empty block carries
+  /// pictures at the very end.
+  List<_TextBlock> _textBlocks(ChapterContentSlice slice) {
+    final text = slice.visibleText;
+    final headingStarts = {
+      for (final h in slice.headings) h.startCharOffset - slice.startCharOffset,
+    };
+    final images = [...slice.images];
+    var nextImage = 0;
+    final blocks = <_TextBlock>[];
+    for (final m in _paragraph.allMatches(text)) {
+      final para = m.group(0)!;
+      if (para.trim().isEmpty) continue;
+      final lead = para.length - para.trimLeft().length;
+      final pictures = <ChapterImage>[];
+      while (nextImage < images.length &&
+          images[nextImage].startCharOffset - slice.startCharOffset <=
+              m.start + lead) {
+        pictures.add(images[nextImage++]);
+      }
+      final isHeading = headingStarts.contains(m.start + lead);
+      final item = isHeading ? null : _listItem.firstMatch(para);
+      final continuation = isHeading || item != null
+          ? null
+          : _listContinuation.firstMatch(para);
+      if (item != null) {
+        blocks.add(
+          _TextBlock(
+            from: m.start + item.end,
+            to: m.end,
+            images: pictures,
+            depth: item.group(1)!.length + 1,
+            marker: item.group(2) ?? item.group(3),
+          ),
+        );
+      } else if (continuation != null) {
+        blocks.add(
+          _TextBlock(
+            from: m.start + continuation.end,
+            to: m.end,
+            images: pictures,
+            depth: continuation.group(1)!.length,
+          ),
+        );
+      } else if (blocks.isNotEmpty &&
+          blocks.last.depth == 0 &&
+          pictures.isEmpty) {
+        blocks.last.to = m.end;
+      } else {
+        blocks.add(_TextBlock(from: m.start, to: m.end, images: pictures));
+      }
+    }
+    if (nextImage < images.length || blocks.isEmpty) {
+      blocks.add(
+        _TextBlock(
+          from: text.length,
+          to: text.length,
+          images: images.sublist(nextImage),
+        ),
+      );
+    }
+    return blocks;
+  }
+
+  /// A block of text, indented and marked if it's a list item, with the
+  /// gap above it that the paragraph break would have made.
+  Widget _textBlockView(
+    ChapterContentSlice slice,
+    List<Annotation> annotations,
+    TextStyle? bodyStyle,
+    ThemeData theme,
+    List<_TextBlock> blocks,
+    int k,
+  ) {
+    final block = blocks[k];
+    final previous = k > 0 ? blocks[k - 1] : null;
+    final lineHeight = (bodyStyle?.fontSize ?? 17) * (bodyStyle?.height ?? 1.6);
+    // Items of one list sit close together; anything else is a paragraph
+    // apart. A picture brings its own space.
+    final gap = previous == null || block.images.isNotEmpty
+        ? 0.0
+        : previous.depth > 0 && block.depth > 0
+        ? (block.marker == null ? 6.0 : 4.0)
+        : lineHeight;
+    final text = _chapterText(
+      slice,
+      annotations,
+      bodyStyle,
+      theme,
+      k,
+      block.from,
+      block.to,
+    );
+    const step = 24.0;
+    const markerWidth = 32.0;
+    Widget body;
+    if (block.depth == 0) {
+      body = text;
+    } else if (block.marker == null) {
+      body = Padding(
+        padding: EdgeInsets.only(left: (block.depth - 1) * step + markerWidth),
+        child: text,
+      );
+    } else {
+      body = Padding(
+        padding: EdgeInsets.only(left: (block.depth - 1) * step),
+        child: Row(
+          crossAxisAlignment: CrossAxisAlignment.start,
+          children: [
+            SizedBox(
+              width: markerWidth,
+              child: Text(
+                block.marker!,
+                key: Key('list_marker_$k'),
+                softWrap: false,
+                overflow: TextOverflow.visible,
+                style: bodyStyle?.copyWith(
+                  color: theme.colorScheme.primary,
+                  fontWeight: FontWeight.w600,
+                ),
+              ),
+            ),
+            Expanded(child: text),
+          ],
+        ),
+      );
+    }
+    return Padding(
+      padding: EdgeInsets.only(top: gap),
+      child: body,
+    );
+  }
+
+  Widget _chapterText(
+    ChapterContentSlice slice,
+    List<Annotation> annotations,
+    TextStyle? bodyStyle,
+    ThemeData theme,
+    int block,
+    int from,
+    int to,
+  ) {
+    final highlights = _visibleHighlights(slice, annotations);
+    return KeyedSubtree(
+      key: _textKeyAt(block),
+      child: SelectableText.rich(
+        _buildSpans(
+          slice,
+          highlights,
+          bodyStyle,
+          theme.brightness == Brightness.dark,
+          theme.textTheme,
+          from: from,
+          to: to,
+        ),
+        key: Key(block == 0 ? 'chapter_text' : 'chapter_text_$block'),
+        contextMenuBuilder: (context, editable) {
+          final sel = editable.textEditingValue.selection;
+          final selStart = slice.startCharOffset + from + sel.start;
+          final selEnd = slice.startCharOffset + from + sel.end;
+          final touched = highlights
+              .where(
+                (h) =>
+                    h.startCharOffset! < selEnd && h.endCharOffset! > selStart,
+              )
+              .firstOrNull;
+          return AdaptiveTextSelectionToolbar.buttonItems(
+            anchors: editable.contextMenuAnchors,
+            buttonItems: [
+              if (!sel.isCollapsed)
+                ContextMenuButtonItem(
+                  label: 'Highlight',
+                  onPressed: () => _highlightSelection(slice, editable, from),
+                ),
+              if (touched != null)
+                ContextMenuButtonItem(
+                  label: 'View note',
+                  onPressed: () {
+                    editable.hideToolbar();
+                    _showChapterNotes(annotations, slice, only: touched);
+                  },
+                ),
+              ...editable.contextMenuButtonItems,
+            ],
+          );
+        },
       ),
     );
   }
@@ -398,11 +650,12 @@ class _ChapterReaderScreenState extends ConsumerState<ChapterReaderScreen> {
             height: 1.6,
             fontSize: 17,
           );
+          final blocks = _textBlocks(slice);
           return Align(
             alignment: Alignment.topCenter,
             child: ConstrainedBox(
               constraints: const BoxConstraints(maxWidth: 720),
-              child: ListView(
+              child: _WholeChapterList(
                 key: _listKey,
                 controller: _scroll,
                 padding: const EdgeInsets.fromLTRB(20, 16, 20, 40),
@@ -417,58 +670,29 @@ class _ChapterReaderScreenState extends ConsumerState<ChapterReaderScreen> {
                   if (slice.isLockedBeyondBookmark)
                     _LockedNotice(onReadAhead: _enableReadAhead)
                   else ...[
-                    Builder(
-                      key: _textKey,
-                      builder: (context) {
-                        final highlights = _visibleHighlights(slice, annotations);
-                        return SelectableText.rich(
-                          _buildSpans(
-                            slice,
-                            highlights,
-                            bodyStyle,
-                            theme.brightness == Brightness.dark,
-                            theme.textTheme,
-                          ),
-                          key: const Key('chapter_text'),
-                          contextMenuBuilder: (context, editable) {
-                            final sel = editable.textEditingValue.selection;
-                            final selStart = slice.startCharOffset + sel.start;
-                            final selEnd = slice.startCharOffset + sel.end;
-                            final touched = highlights
-                                .where(
-                                  (h) =>
-                                      h.startCharOffset! < selEnd &&
-                                      h.endCharOffset! > selStart,
-                                )
-                                .firstOrNull;
-                            return AdaptiveTextSelectionToolbar.buttonItems(
-                              anchors: editable.contextMenuAnchors,
-                              buttonItems: [
-                                if (!sel.isCollapsed)
-                                  ContextMenuButtonItem(
-                                    label: 'Highlight',
-                                    onPressed: () =>
-                                        _highlightSelection(slice, editable),
-                                  ),
-                                if (touched != null)
-                                  ContextMenuButtonItem(
-                                    label: 'View note',
-                                    onPressed: () {
-                                      editable.hideToolbar();
-                                      _showChapterNotes(
-                                        annotations,
-                                        slice,
-                                        only: touched,
-                                      );
-                                    },
-                                  ),
-                                ...editable.contextMenuButtonItems,
-                              ],
-                            );
-                          },
-                        );
-                      },
-                    ),
+                    for (final (k, block) in blocks.indexed) ...[
+                      for (final image in block.images)
+                        _ChapterPicture(
+                          key: Key('chapter_image_${image.index}'),
+                          url: ref
+                              .read(apiClientProvider)
+                              .chapterImageUrl(
+                                widget.bookId,
+                                slice.chapterIndex,
+                                image.index,
+                              ),
+                          image: image,
+                        ),
+                      if (block.to > block.from)
+                        _textBlockView(
+                          slice,
+                          annotations,
+                          bodyStyle,
+                          theme,
+                          blocks,
+                          k,
+                        ),
+                    ],
                     if (slice.isTruncatedAtBookmark) ...[
                       const SizedBox(height: 20),
                       Row(
@@ -634,4 +858,159 @@ class _SectionList extends StatelessWidget {
       ),
     );
   }
+}
+
+/// A picture in the chapter, full width (never more than twice its own
+/// size), keeping its shape while it loads. Tap to open it full screen.
+class _ChapterPicture extends StatelessWidget {
+  const _ChapterPicture({super.key, required this.url, required this.image});
+
+  final String url;
+  final ChapterImage image;
+
+  @override
+  Widget build(BuildContext context) {
+    final scheme = Theme.of(context).colorScheme;
+    final ratio = image.aspectRatio;
+    Widget picture = Image.network(
+      url,
+      fit: BoxFit.contain,
+      loadingBuilder: (context, child, progress) => progress == null
+          ? child
+          : ColoredBox(color: scheme.surfaceContainerHighest),
+      errorBuilder: (context, _, _) => ColoredBox(
+        color: scheme.surfaceContainerHighest,
+        child: Center(
+          child: Icon(
+            Icons.broken_image_outlined,
+            color: scheme.onSurfaceVariant,
+          ),
+        ),
+      ),
+    );
+    picture = ratio != null
+        ? AspectRatio(aspectRatio: ratio, child: picture)
+        : SizedBox(height: 200, child: picture);
+    return Padding(
+      padding: const EdgeInsets.symmetric(vertical: 16),
+      child: Center(
+        child: ConstrainedBox(
+          constraints: BoxConstraints(
+            maxWidth: image.width == null ? double.infinity : image.width! * 2,
+          ),
+          child: Semantics(
+            image: true,
+            label: image.alt ?? 'Picture',
+            child: Material(
+              // Pictures are drawn on white, as on the page.
+              color: Colors.white,
+              clipBehavior: Clip.antiAlias,
+              borderRadius: BorderRadius.circular(8),
+              child: InkWell(
+                onTap: () => Navigator.of(context, rootNavigator: true).push(
+                  MaterialPageRoute<void>(
+                    fullscreenDialog: true,
+                    builder: (_) => _PictureViewer(url: url, alt: image.alt),
+                  ),
+                ),
+                child: Padding(
+                  padding: const EdgeInsets.all(6),
+                  child: picture,
+                ),
+              ),
+            ),
+          ),
+        ),
+      ),
+    );
+  }
+}
+
+/// A picture on its own, to pinch and pan.
+class _PictureViewer extends StatelessWidget {
+  const _PictureViewer({required this.url, this.alt});
+
+  final String url;
+  final String? alt;
+
+  @override
+  Widget build(BuildContext context) {
+    return Scaffold(
+      key: const Key('picture_viewer'),
+      backgroundColor: Colors.white,
+      appBar: AppBar(
+        backgroundColor: Colors.white,
+        foregroundColor: Colors.black87,
+        title: alt == null ? null : Text(alt!),
+      ),
+      body: InteractiveViewer(
+        maxScale: 6,
+        child: Center(
+          child: Padding(
+            padding: const EdgeInsets.all(12),
+            child: Image.network(
+              url,
+              fit: BoxFit.contain,
+              errorBuilder: (context, _, _) => const Icon(
+                Icons.broken_image_outlined,
+                size: 48,
+                color: Colors.black38,
+              ),
+            ),
+          ),
+        ),
+      ),
+    );
+  }
+}
+
+/// Like a [ListView], but lays out every child up front: headings far down
+/// the chapter (past a picture) need a position for "Jump to section".
+class _WholeChapterList extends StatelessWidget {
+  const _WholeChapterList({
+    super.key,
+    required this.controller,
+    required this.padding,
+    required this.children,
+  });
+
+  final ScrollController controller;
+  final EdgeInsets padding;
+  final List<Widget> children;
+
+  @override
+  Widget build(BuildContext context) => SingleChildScrollView(
+    controller: controller,
+    padding: padding,
+    child: Column(
+      crossAxisAlignment: CrossAxisAlignment.stretch,
+      children: children,
+    ),
+  );
+}
+
+/// A stretch of the chapter's visible text shown as one selectable block.
+class _TextBlock {
+  _TextBlock({
+    required this.from,
+    required this.to,
+    required this.images,
+    this.depth = 0,
+    this.marker,
+  });
+
+  /// Range in the visible text (for a list item, after its marker).
+  final int from;
+  int to;
+
+  /// Pictures shown just above the block.
+  final List<ChapterImage> images;
+
+  /// 0 for ordinary paragraphs; 1 for a list item, 2 for one nested in it,
+  /// and so on.
+  final int depth;
+
+  /// The item's bullet or number; null for ordinary paragraphs and for a
+  /// list item's later paragraphs.
+  final String? marker;
 }

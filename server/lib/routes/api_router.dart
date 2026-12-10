@@ -27,6 +27,7 @@ import '../services/trivia/trivia_service.dart';
 import '../services/discovery/gutendex_service.dart';
 import '../services/parsers/parsed_book_models.dart';
 import '../services/parsers/virtual_book_parser.dart';
+import '../services/storage/chapter_image_service.dart';
 import '../services/storage/cover_cache_service.dart';
 
 class ApiRouter {
@@ -57,7 +58,8 @@ class ApiRouter {
            BookDiscoveryService(googleBooksApiKey: config.googleBooksApiKey),
        coverCache =
            coverCacheService ??
-           CoverCacheService(storage: TenantStorage(config.storageDir)) {
+           CoverCacheService(storage: TenantStorage(config.storageDir)),
+       chapterImages = ChapterImageService() {
     ai = AiService(
       database: database,
       providers: aiProviders ?? {'gemini': GeminiAiProvider()},
@@ -96,6 +98,7 @@ class ApiRouter {
   final TenantStorage storage;
   final BookDiscoveryService discovery;
   final CoverCacheService coverCache;
+  final ChapterImageService chapterImages;
   final GutendexService gutendex;
   final http.Client _downloadClient;
   late final AiService ai;
@@ -143,6 +146,10 @@ class ApiRouter {
       ..get(
         '/api/books/<bookId>/chapters/<chapterIndex>',
         _handleGetChapterSlice,
+      )
+      ..get(
+        '/api/books/<bookId>/chapters/<chapterIndex>/images/<imageIndex>',
+        _handleGetChapterImage,
       )
       ..get('/api/books/<bookId>/annotations', _handleListAnnotations)
       ..post('/api/books/<bookId>/annotations', _handleCreateAnnotation)
@@ -642,6 +649,44 @@ class ApiRouter {
     );
     if (slice == null) return _jsonError(404, 'Chapter not found');
     return _jsonOk({'chapter': slice.toJson()});
+  }
+
+  Future<Response> _handleGetChapterImage(
+    Request request,
+    String bookId,
+    String chapterIndexRaw,
+    String imageIndexRaw,
+  ) async {
+    if (!_isValidUuid(bookId)) return _jsonError(400, 'Invalid book ID');
+    final chapterIndex = int.tryParse(chapterIndexRaw);
+    final imageIndex = int.tryParse(imageIndexRaw);
+    if (chapterIndex == null || imageIndex == null) {
+      return _jsonError(400, 'Invalid chapter or image index');
+    }
+    final found = await virtualCopies.getChapterImage(
+      TenantContext.of(request),
+      bookId,
+      chapterIndex,
+      imageIndex,
+    );
+    final bookFile = found?.storedFilePath;
+    if (found == null || bookFile == null) {
+      return _jsonError(404, 'Image not found');
+    }
+    try {
+      final made = await chapterImages.imageFile(bookFile, found.image);
+      if (made == null) return _jsonError(404, 'Image not found');
+      return Response.ok(
+        made.file.openRead(),
+        headers: {
+          'content-type': made.contentType,
+          'cache-control': 'private, max-age=604800',
+        },
+      );
+    } on Exception catch (e) {
+      stderr.writeln('Chapter image $bookId/$chapterIndex/$imageIndex: $e');
+      return _jsonError(500, 'Could not make this image');
+    }
   }
 
   // ---------------------------------------------------------------------------

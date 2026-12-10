@@ -564,7 +564,106 @@ void main() {
       parameters: {'u': tenantAId},
     );
     expect(await headings(), isEmpty);
-    await HeadingBackfill(db, onlyUserId: tenantAId, log: (_) {}).run();
+    await ChapterBackfill(db, onlyUserId: tenantAId, log: (_) {}).run();
     expect((await headings()).map((h) => h.title), ['The Envelope', 'The Seal']);
+  });
+
+  test('chapters carry their pictures, served from the book file, and '
+      'older imports get them filled in', () async {
+    final book = await createBook(totalPages: 30);
+    final up = await send(
+      'POST',
+      '/api/books/${book.id}/virtual-copy/upload?fileName=valley.epub',
+      rawBody: buildEpub(withImages: true),
+    );
+    expect(up.status, 201, reason: up.json.toString());
+
+    Future<List<ChapterImage>> images() async {
+      final res = await send(
+        'GET',
+        '/api/books/${book.id}/chapters/0?readAhead=true',
+      );
+      return ChapterContentSlice.fromJson(
+        res.json['chapter'] as Map<String, dynamic>,
+      ).images;
+    }
+
+    final found = await images();
+    expect(found.single.index, 0);
+    expect(found.single.aspectRatio, 1.5);
+
+    final res = await handler(
+      Request(
+        'GET',
+        Uri.parse('http://localhost/api/books/${book.id}/chapters/0/images/0'),
+        headers: {'x-test-user-id': tenantAId},
+      ),
+    );
+    expect(res.statusCode, 200);
+    expect(res.headers['content-type'], 'image/png');
+    expect(await res.read().expand((b) => b).toList(), fakePng(600, 400));
+    // Another user can't fetch it; a missing picture is a 404.
+    final asB = await handler(
+      Request(
+        'GET',
+        Uri.parse('http://localhost/api/books/${book.id}/chapters/0/images/0'),
+        headers: {'x-test-user-id': tenantBId},
+      ),
+    );
+    expect(asB.statusCode, 404);
+    expect(
+      (await send('GET', '/api/books/${book.id}/chapters/0/images/9')).status,
+      404,
+    );
+
+    await db.pool.execute(
+      Sql.named(
+        'UPDATE virtual_chapters SET images = NULL WHERE user_id = @u::uuid',
+      ),
+      parameters: {'u': tenantAId},
+    );
+    expect(await images(), isEmpty);
+    await ChapterBackfill(db, onlyUserId: tenantAId, log: (_) {}).run();
+    expect(
+      (await images()).single.startCharOffset,
+      found.single.startCharOffset,
+    );
+  });
+
+  test('chapters carry the book\'s styling, and older imports get it '
+      'filled in', () async {
+    final book = await createBook(totalPages: 30);
+    final up = await send(
+      'POST',
+      '/api/books/${book.id}/virtual-copy/upload?fileName=valley.epub',
+      rawBody: buildEpub(withStyles: true),
+    );
+    expect(up.status, 201, reason: up.json.toString());
+
+    Future<List<String>> styled() async {
+      final res = await send(
+        'GET',
+        '/api/books/${book.id}/chapters/0?readAhead=true',
+      );
+      final slice = ChapterContentSlice.fromJson(
+        res.json['chapter'] as Map<String, dynamic>,
+      );
+      return [
+        for (final r in slice.styles)
+          '${r.kind.name}:${slice.visibleText.substring(r.startCharOffset - slice.startCharOffset, r.endCharOffset - slice.startCharOffset)}',
+      ];
+    }
+
+    expect(await styled(), ['italic:bright cold day', 'bold:old mill']);
+
+    await db.pool.execute(
+      Sql.named(
+        'UPDATE virtual_chapters SET styles = NULL WHERE user_id = @u::uuid',
+      ),
+      parameters: {'u': tenantAId},
+    );
+    expect(await styled(), isEmpty);
+    await ChapterBackfill(db, onlyUserId: tenantAId, log: (_) {}).run();
+    expect(await styled(), ['italic:bright cold day', 'bold:old mill']);
   });
 }

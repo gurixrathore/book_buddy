@@ -138,6 +138,108 @@ class ChapterHeading {
   ];
 }
 
+/// How a stretch of text is set in the book.
+enum TextStyleKind {
+  bold('b'),
+  italic('i'),
+  underline('u'),
+
+  /// A monospaced (code) font.
+  code('c');
+
+  const TextStyleKind(this.wireValue);
+  final String wireValue;
+
+  static TextStyleKind? fromWire(String? value) {
+    for (final k in values) {
+      if (k.wireValue == value) return k;
+    }
+    return null;
+  }
+}
+
+/// A stretch of chapter text set in [kind] (book-wide offsets). Runs of
+/// different kinds may overlap: bold italic is a bold run and an italic
+/// run over the same text.
+class TextStyleRun {
+  const TextStyleRun({
+    required this.kind,
+    required this.startCharOffset,
+    required this.endCharOffset,
+  });
+
+  final TextStyleKind kind;
+  final int startCharOffset;
+  final int endCharOffset;
+
+  /// Compact, as chapters can have hundreds of runs.
+  Map<String, dynamic> toJson() => {
+    'k': kind.wireValue,
+    's': startCharOffset,
+    'e': endCharOffset,
+  };
+
+  static List<TextStyleRun> listFromJson(Object? json) => [
+    for (final r in (json as List<dynamic>? ?? const []))
+      if (TextStyleKind.fromWire((r as Map<String, dynamic>)['k'] as String?)
+          case final kind?)
+        TextStyleRun(
+          kind: kind,
+          startCharOffset: r['s'] as int,
+          endCharOffset: r['e'] as int,
+        ),
+  ];
+}
+
+/// A picture inside a chapter: a PDF figure or an EPUB image. It sits
+/// just before the paragraph starting at [startCharOffset] (book-wide), or
+/// at the end of the chapter when that is the chapter's end.
+class ChapterImage {
+  const ChapterImage({
+    required this.index,
+    required this.startCharOffset,
+    this.width,
+    this.height,
+    this.alt,
+  });
+
+  /// Position in the chapter's list of images; the picture is served at
+  /// `/api/books/<bookId>/chapters/<chapterIndex>/images/<index>`.
+  final int index;
+  final int startCharOffset;
+
+  /// Natural size (any unit), when known: the reader keeps the shape.
+  final double? width;
+  final double? height;
+  final String? alt;
+
+  double? get aspectRatio =>
+      width != null && height != null && width! > 0 && height! > 0
+      ? width! / height!
+      : null;
+
+  factory ChapterImage.fromJson(Map<String, dynamic> json) => ChapterImage(
+    index: json['index'] as int,
+    startCharOffset: json['startCharOffset'] as int,
+    width: (json['width'] as num?)?.toDouble(),
+    height: (json['height'] as num?)?.toDouble(),
+    alt: json['alt'] as String?,
+  );
+
+  Map<String, dynamic> toJson() => {
+    'index': index,
+    'startCharOffset': startCharOffset,
+    if (width != null) 'width': width,
+    if (height != null) 'height': height,
+    if (alt != null) 'alt': alt,
+  };
+
+  static List<ChapterImage> listFromJson(Object? json) => [
+    for (final i in (json as List<dynamic>? ?? const []))
+      ChapterImage.fromJson(i as Map<String, dynamic>),
+  ];
+}
+
 class VirtualChapter {
   const VirtualChapter({
     required this.id,
@@ -153,6 +255,8 @@ class VirtualChapter {
     this.extractedText,
     this.cachedFullSummary,
     this.headings = const [],
+    this.images = const [],
+    this.styles = const [],
   });
 
   final String id;
@@ -171,6 +275,12 @@ class VirtualChapter {
   /// Section headings inside the chapter, in reading order.
   final List<ChapterHeading> headings;
 
+  /// Pictures inside the chapter, in reading order.
+  final List<ChapterImage> images;
+
+  /// Bold, italic, underlined and code text, in reading order.
+  final List<TextStyleRun> styles;
+
   factory VirtualChapter.fromJson(Map<String, dynamic> json) {
     return VirtualChapter(
       id: json['id'] as String,
@@ -186,6 +296,8 @@ class VirtualChapter {
       extractedText: json['extractedText'] as String?,
       cachedFullSummary: json['cachedFullSummary'] as String?,
       headings: ChapterHeading.listFromJson(json['headings']),
+      images: ChapterImage.listFromJson(json['images']),
+      styles: TextStyleRun.listFromJson(json['styles']),
     );
   }
 
@@ -203,6 +315,8 @@ class VirtualChapter {
     'extractedText': extractedText,
     'cachedFullSummary': cachedFullSummary,
     'headings': [for (final h in headings) h.toJson()],
+    'images': [for (final i in images) i.toJson()],
+    'styles': [for (final r in styles) r.toJson()],
   };
 }
 
@@ -346,6 +460,8 @@ class ChapterContentSlice {
     required this.visibleEndCharOffset,
     required this.fullEndCharOffset,
     this.headings = const [],
+    this.images = const [],
+    this.styles = const [],
   });
 
   final int chapterIndex;
@@ -361,6 +477,12 @@ class ChapterContentSlice {
   /// bookmark when spoiler-safe).
   final List<ChapterHeading> headings;
 
+  /// Pictures within the visible text only, in reading order.
+  final List<ChapterImage> images;
+
+  /// Text styling within the visible text only, in reading order.
+  final List<TextStyleRun> styles;
+
   factory ChapterContentSlice.fromJson(Map<String, dynamic> json) {
     return ChapterContentSlice(
       chapterIndex: json['chapterIndex'] as int,
@@ -372,6 +494,8 @@ class ChapterContentSlice {
       visibleEndCharOffset: json['visibleEndCharOffset'] as int,
       fullEndCharOffset: json['fullEndCharOffset'] as int,
       headings: ChapterHeading.listFromJson(json['headings']),
+      images: ChapterImage.listFromJson(json['images']),
+      styles: TextStyleRun.listFromJson(json['styles']),
     );
   }
 
@@ -385,5 +509,7 @@ class ChapterContentSlice {
     'visibleEndCharOffset': visibleEndCharOffset,
     'fullEndCharOffset': fullEndCharOffset,
     'headings': [for (final h in headings) h.toJson()],
+    'images': [for (final i in images) i.toJson()],
+    'styles': [for (final r in styles) r.toJson()],
   };
 }

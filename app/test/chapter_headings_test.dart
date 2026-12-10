@@ -133,7 +133,7 @@ void main() {
     expect(section?.fontWeight, FontWeight.w800);
     expect(section?.fontSize, 22);
     expect(sub?.fontWeight, FontWeight.w700);
-    expect(sub?.fontSize, 19);
+    expect(sub?.fontSize, 19.5);
     // The text itself is unchanged, so offsets still match the book.
     expect(runs(tester).map((r) => r.$1).join(), text);
   });

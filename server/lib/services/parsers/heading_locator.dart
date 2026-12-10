@@ -14,7 +14,7 @@ class HeadingHint {
 
   final String text;
 
-  /// 1 for a section, 2 for a sub-section, 3 below that.
+  /// 1 for a section, 2 for a sub-section, and so on to [maxHeadingLevel].
   final int level;
 }
 
@@ -47,6 +47,10 @@ class LocatedHeading {
     end: json['end'] as int,
   );
 }
+
+/// Deepest heading level kept: section, sub-section, sub-sub-section and
+/// one more. Anything deeper is shown at this level.
+const maxHeadingLevel = 4;
 
 /// Headings are short; anything longer is a body paragraph.
 const _maxHeadingLength = 160;
@@ -85,7 +89,7 @@ List<LocatedHeading> locateHeadings(String text, List<HeadingHint> hints) {
       found.add(
         LocatedHeading(
           title: trimmed.replaceAll(RegExp(r'\s+'), ' '),
-          level: hints[j].level.clamp(1, 3),
+          level: hints[j].level.clamp(1, maxHeadingLevel),
           start: start,
           end: start + trimmed.length,
         ),

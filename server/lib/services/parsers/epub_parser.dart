@@ -5,6 +5,7 @@ import 'package:book_buddy_shared/book_buddy_shared.dart';
 import 'package:path/path.dart' as p;
 import 'package:xml/xml.dart';
 
+import 'image_locator.dart';
 import 'parsed_book_models.dart';
 import 'txt_html_parser.dart';
 
@@ -84,7 +85,19 @@ class EpubParser {
       if (archiveEntry == null) continue;
 
       final rawXhtml = _decodeUtf8(archiveEntry);
-      final extracted = TxtHtmlParser.extractXhtmlChapterText(rawXhtml);
+      final chapterDir = p.posix.dirname(manifestItem.path);
+      final extracted = TxtHtmlParser.extractXhtmlChapterText(
+        rawXhtml,
+        image: (src, alt) => _imageHint(
+          filesByPath,
+          _normalizeArchivePath(
+            chapterDir == '.'
+                ? Uri.decodeFull(src.split('#').first)
+                : p.posix.join(chapterDir, Uri.decodeFull(src.split('#').first)),
+          ),
+          alt,
+        ),
+      );
       if (extracted.text.length < 30) continue;
 
       final title =
@@ -97,6 +110,8 @@ class EpubParser {
           title: title,
           text: extracted.text,
           headingHints: extracted.hints,
+          imageHints: extracted.images,
+          styleMarks: extracted.styles,
         ),
       );
     }
@@ -173,6 +188,40 @@ class EpubParser {
     }
 
     return titles;
+  }
+
+  /// Pictures smaller than this (either side, in pixels) are decoration:
+  /// rules, bullets, spacers.
+  static const _minImageSide = 48;
+
+  /// An image hint for the EPUB file at [path], or null for files that
+  /// aren't there, aren't PNG/JPEG/GIF (the reader can't show SVG), or are
+  /// too small to be worth a place in the text.
+  static ImageHint? _imageHint(
+    Map<String, ArchiveFile> filesByPath,
+    String path,
+    String? alt,
+  ) {
+    final file = filesByPath[path];
+    if (file == null ||
+        !RegExp(r'\.(png|jpe?g|gif)$', caseSensitive: false).hasMatch(path)) {
+      return null;
+    }
+    final content = file.content;
+    final size = imageSize(
+      content.length > 65536 ? content.sublist(0, 65536) : content,
+    );
+    if (size == null ||
+        size.width < _minImageSide ||
+        size.height < _minImageSide) {
+      return null;
+    }
+    return ImageHint(
+      source: {'kind': 'epub', 'path': path},
+      width: size.width.toDouble(),
+      height: size.height.toDouble(),
+      alt: alt == null || alt.isEmpty ? null : alt,
+    );
   }
 
   static String _decodeUtf8(ArchiveFile file) {

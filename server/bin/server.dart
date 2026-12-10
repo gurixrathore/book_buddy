@@ -22,11 +22,12 @@ Future<void> main() async {
     stdout.writeln('Applied database migrations: ${applied.join(', ')}');
   }
 
-  // Section headings for books imported before they were recorded; runs
-  // in the background so the server starts listening straight away.
+  // Section headings and pictures for books imported before they were
+  // recorded; runs in the background so the server starts listening
+  // straight away.
   unawaited(
-    HeadingBackfill(database).run().catchError((Object e) {
-      stdout.writeln('Section headings backfill failed: $e');
+    ChapterBackfill(database).run().catchError((Object e) {
+      stdout.writeln('Headings/pictures backfill failed: $e');
     }),
   );
 
