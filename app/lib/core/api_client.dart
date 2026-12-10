@@ -1,6 +1,7 @@
 import 'package:book_buddy_shared/book_buddy_shared.dart';
 import 'package:dio/dio.dart';
 import 'package:flutter_riverpod/flutter_riverpod.dart';
+import 'package:shared_preferences/shared_preferences.dart';
 
 class ServerHealthStatus {
   const ServerHealthStatus({
@@ -160,9 +161,43 @@ String defaultServerBaseUrl() {
   return 'http://127.0.0.1:18085';
 }
 
-final serverBaseUrlProvider = StateProvider<String>(
-  (ref) => defaultServerBaseUrl(),
-);
+const serverUrlPrefsKey = 'server_base_url';
+
+/// Device storage, provided by `main()`. Null in tests and before startup,
+/// in which case settings simply aren't remembered.
+final sharedPreferencesProvider = Provider<SharedPreferences?>((ref) => null);
+
+/// Cleans up a typed server address: adds `http://` when no scheme is
+/// given and drops a trailing slash. Returns null if it isn't a usable URL.
+String? normalizeServerUrl(String input) {
+  var url = input.trim();
+  if (url.isEmpty) return null;
+  if (!url.contains('://')) url = 'http://$url';
+  while (url.endsWith('/')) {
+    url = url.substring(0, url.length - 1);
+  }
+  final uri = Uri.tryParse(url);
+  if (uri == null ||
+      !(uri.isScheme('http') || uri.isScheme('https')) ||
+      uri.host.isEmpty) {
+    return null;
+  }
+  return url;
+}
+
+/// The server address: the one saved in Settings, else the build default
+/// (USB `adb reverse` / localhost).
+final serverBaseUrlProvider = StateProvider<String>((ref) {
+  final saved = ref.watch(sharedPreferencesProvider)?.getString(serverUrlPrefsKey);
+  return (saved != null ? normalizeServerUrl(saved) : null) ??
+      defaultServerBaseUrl();
+});
+
+/// Switches the app to [url] and remembers it across restarts.
+Future<void> saveServerBaseUrl(WidgetRef ref, String url) async {
+  ref.read(serverBaseUrlProvider.notifier).state = url;
+  await ref.read(sharedPreferencesProvider)?.setString(serverUrlPrefsKey, url);
+}
 
 final apiClientProvider = Provider<BookBuddyApiClient>((ref) {
   final baseUrl = ref.watch(serverBaseUrlProvider);
