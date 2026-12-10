@@ -1,7 +1,7 @@
 # Environment & local tenant storage
 .env
 server/storage/
-storage/
+/storage/
 
 # Dart / Flutter tooling
 .dart_tool/
