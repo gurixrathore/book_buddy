@@ -1,5 +1,6 @@
 import 'dart:async';
 import 'dart:convert';
+import 'dart:io';
 
 import 'package:http/http.dart' as http;
 
@@ -12,8 +13,14 @@ class GeminiAiProvider implements AiProvider {
     http.Client? httpClient,
     Uri? baseUri,
     this.timeout = const Duration(minutes: 3),
-    this.retryDelays = const [Duration(seconds: 2), Duration(seconds: 5)],
-  }) : _http = httpClient ?? http.Client(),
+    this.retryDelays = const [
+      Duration(seconds: 2),
+      Duration(seconds: 5),
+      Duration(seconds: 12),
+    ],
+    void Function(String message)? log,
+  }) : _log = log ?? stderr.writeln,
+       _http = httpClient ?? http.Client(),
        _base =
            baseUri ??
            Uri.parse('https://generativelanguage.googleapis.com/v1beta/');
@@ -24,7 +31,12 @@ class GeminiAiProvider implements AiProvider {
 
   /// Waits before retrying when Gemini is briefly overloaded (HTTP 503/500)
   /// or rate-limited per minute (429). One retry per entry.
+  /// Waits between attempts when Gemini is overloaded or rate-limiting.
   final List<Duration> retryDelays;
+
+  /// Where failed calls are reported (the server's console by default).
+  /// Never given the API key.
+  final void Function(String message) _log;
 
   @override
   String get id => 'gemini';
@@ -58,8 +70,18 @@ class GeminiAiProvider implements AiProvider {
         schemaStyle = _SchemaStyle.legacy;
         attempt--;
       } on _RetryableError catch (e) {
-        if (attempt >= retryDelays.length) throw e.error;
+        final last = attempt >= retryDelays.length;
+        _log(
+          'Gemini $model: HTTP ${e.status} ${e.error.kind.name}: '
+          '${e.error.message} (attempt ${attempt + 1} of '
+          '${retryDelays.length + 1}'
+          '${last ? ', giving up' : ', retrying in ${retryDelays[attempt].inSeconds}s'})',
+        );
+        if (last) throw e.error;
         await Future<void>.delayed(retryDelays[attempt]);
+      } on AiProviderException catch (e) {
+        _log('Gemini $model: ${e.kind.name}: ${e.message}');
+        rethrow;
       }
     }
   }
@@ -131,9 +153,7 @@ class GeminiAiProvider implements AiProvider {
     if (res.statusCode == 400 &&
         jsonSchema != null &&
         schemaStyle == _SchemaStyle.responseFormat &&
-        RegExp(
-          r'responseFormat|Unknown name',
-        ).hasMatch(res.body)) {
+        RegExp(r'responseFormat|Unknown name').hasMatch(res.body)) {
       throw const _UnsupportedSchemaField();
     }
     if (res.statusCode != 200) {
@@ -142,7 +162,7 @@ class GeminiAiProvider implements AiProvider {
           res.statusCode == 503 ||
           res.statusCode == 500 ||
           res.statusCode == 429;
-      throw transient ? _RetryableError(error) : error;
+      throw transient ? _RetryableError(error, res.statusCode) : error;
     }
 
     final blockReason =
@@ -244,6 +264,7 @@ class _UnsupportedSchemaField implements Exception {
 }
 
 class _RetryableError implements Exception {
-  const _RetryableError(this.error);
+  const _RetryableError(this.error, this.status);
   final AiProviderException error;
+  final int status;
 }
