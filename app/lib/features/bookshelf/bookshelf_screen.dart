@@ -78,6 +78,10 @@ class _BookshelfScreenState extends ConsumerState<BookshelfScreen> {
     final healthAsync = ref.watch(serverHealthProvider);
     final apiClient = ref.watch(apiClientProvider);
 
+    // Phones: the full action row leaves the title too little room, so the
+    // sync status shrinks to an icon and Scan/Settings move to a menu.
+    final compact = MediaQuery.sizeOf(context).width < 600;
+
     return Scaffold(
       appBar: AppBar(
         title: const Row(
@@ -85,26 +89,33 @@ class _BookshelfScreenState extends ConsumerState<BookshelfScreen> {
           children: [
             Icon(Icons.auto_stories_rounded),
             SizedBox(width: 10),
-            Text(
-              'Book Buddy',
-              style: TextStyle(fontWeight: FontWeight.w700),
+            Flexible(
+              child: Text(
+                'Book Buddy',
+                key: Key('shelf_title'),
+                maxLines: 1,
+                softWrap: false,
+                overflow: TextOverflow.ellipsis,
+                style: TextStyle(fontWeight: FontWeight.w700),
+              ),
             ),
           ],
         ),
         actions: [
-          _HealthBadge(healthAsync: healthAsync),
-          const SizedBox(width: 4),
+          _HealthBadge(healthAsync: healthAsync, compact: compact),
+          if (!compact) const SizedBox(width: 4),
           IconButton(
             key: const Key('search_notes_button'),
             tooltip: 'Search highlights & notes',
             icon: const Icon(Icons.manage_search_rounded),
             onPressed: () => context.push('/search-notes'),
           ),
-          IconButton(
-            tooltip: 'Scan ISBN Barcode',
-            icon: const Icon(Icons.qr_code_scanner_rounded),
-            onPressed: () => context.push('/add-book?tab=scan'),
-          ),
+          if (!compact)
+            IconButton(
+              tooltip: 'Scan ISBN Barcode',
+              icon: const Icon(Icons.qr_code_scanner_rounded),
+              onPressed: () => context.push('/add-book?tab=scan'),
+            ),
           PopupMenuButton<ShelfSortOrder>(
             tooltip: 'Sort Bookshelf',
             icon: const Icon(Icons.sort_rounded),
@@ -130,12 +141,37 @@ class _BookshelfScreenState extends ConsumerState<BookshelfScreen> {
                 ),
             ],
           ),
-          IconButton(
-            tooltip: 'Settings',
-            icon: const Icon(Icons.tune_rounded),
-            onPressed: () => context.push('/settings'),
-          ),
-          const SizedBox(width: 8),
+          if (compact)
+            PopupMenuButton<String>(
+              key: const Key('shelf_more_menu'),
+              tooltip: 'More',
+              onSelected: (route) => context.push(route),
+              itemBuilder: (context) => const [
+                PopupMenuItem(
+                  value: '/add-book?tab=scan',
+                  child: ListTile(
+                    leading: Icon(Icons.qr_code_scanner_rounded),
+                    title: Text('Scan ISBN Barcode'),
+                    contentPadding: EdgeInsets.zero,
+                  ),
+                ),
+                PopupMenuItem(
+                  value: '/settings',
+                  child: ListTile(
+                    leading: Icon(Icons.tune_rounded),
+                    title: Text('Settings'),
+                    contentPadding: EdgeInsets.zero,
+                  ),
+                ),
+              ],
+            )
+          else
+            IconButton(
+              tooltip: 'Settings',
+              icon: const Icon(Icons.tune_rounded),
+              onPressed: () => context.push('/settings'),
+            ),
+          SizedBox(width: compact ? 4 : 8),
         ],
       ),
       floatingActionButton: FloatingActionButton.extended(
@@ -351,41 +387,58 @@ class _FilterChipItem extends StatelessWidget {
 }
 
 class _HealthBadge extends StatelessWidget {
-  const _HealthBadge({required this.healthAsync});
+  const _HealthBadge({required this.healthAsync, this.compact = false});
 
   final AsyncValue<ServerHealthStatus> healthAsync;
+
+  /// Icon only, for narrow screens; the full status stays in the tooltip.
+  final bool compact;
 
   @override
   Widget build(BuildContext context) {
     return healthAsync.when(
       loading: () => const SizedBox.shrink(),
-      error: (_, _) => const Chip(
-        avatar: Icon(Icons.error_outline, size: 16),
-        label: Text('Offline'),
+      error: (_, _) => _badge(
+        message: 'Server offline',
+        icon: Icons.error_outline,
+        color: null,
+        label: 'Offline',
       ),
-      data: (health) => Tooltip(
+      data: (health) => _badge(
         message: health.isOnline
             ? 'Connected to Postgres${health.pgvectorEnabled ? ' (pgvector ready)' : ''}'
             : (health.errorMessage ?? 'Server offline'),
-        child: Chip(
-          visualDensity: VisualDensity.compact,
-          avatar: Icon(
-            health.isOnline ? Icons.check_circle_rounded : Icons.cloud_off,
-            size: 16,
-            color: health.isOnline ? Colors.green : Colors.orange,
-          ),
-          label: Text(health.isOnline ? 'Synced' : 'Offline'),
-        ),
+        icon: health.isOnline ? Icons.check_circle_rounded : Icons.cloud_off,
+        color: health.isOnline ? Colors.green : Colors.orange,
+        label: health.isOnline ? 'Synced' : 'Offline',
       ),
+    );
+  }
+
+  Widget _badge({
+    required String message,
+    required IconData icon,
+    required Color? color,
+    required String label,
+  }) {
+    return Tooltip(
+      message: message,
+      child: compact
+          ? Padding(
+              padding: const EdgeInsets.symmetric(horizontal: 6),
+              child: Icon(icon, size: 20, color: color, semanticLabel: label),
+            )
+          : Chip(
+              visualDensity: VisualDensity.compact,
+              avatar: Icon(icon, size: 16, color: color),
+              label: Text(label),
+            ),
     );
   }
 }
 
 class _BookCoverCard extends StatelessWidget {
-  const _BookCoverCard({
-    required this.book,
-    required this.cachedCoverUrl,
-  });
+  const _BookCoverCard({required this.book, required this.cachedCoverUrl});
 
   final Book book;
   final String? cachedCoverUrl;
