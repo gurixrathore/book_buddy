@@ -5,6 +5,7 @@ import 'package:go_router/go_router.dart';
 
 import '../../app/book_pages.dart';
 import '../../core/api_client.dart';
+import '../../core/keyboard_shortcuts.dart';
 import '../../core/selected_book.dart';
 import '../../core/widgets/error_state.dart';
 import '../bookshelf/widgets/book_cover_artwork.dart';
@@ -211,7 +212,7 @@ class _ReadingHubScreenState extends ConsumerState<ReadingHubScreen> {
     return _besideShelf
         ? IconButton(
             key: const Key('close_split_book'),
-            tooltip: 'Close',
+            tooltip: withShortcut('Close', 'Esc', command: false),
             icon: const Icon(Icons.close_rounded),
             onPressed: _close,
           )
@@ -223,7 +224,7 @@ class _ReadingHubScreenState extends ConsumerState<ReadingHubScreen> {
     final hidden = ref.watch(shelfHiddenProvider);
     return IconButton(
       key: const Key('toggle_shelf'),
-      tooltip: hidden ? 'Show shelf' : 'Hide shelf',
+      tooltip: withShortcut(hidden ? 'Show shelf' : 'Hide shelf', r'\'),
       icon: Icon(
         hidden ? Icons.view_sidebar_outlined : Icons.open_in_full_rounded,
       ),

@@ -1,10 +1,13 @@
 import 'package:book_buddy_app/app/app.dart';
 import 'package:book_buddy_app/app/book_pages.dart';
+import 'package:book_buddy_app/core/selected_book.dart';
+import 'package:book_buddy_app/features/bookshelf/bookshelf_screen.dart';
 import 'package:book_buddy_app/core/api_client.dart';
 import 'package:book_buddy_app/features/book_discovery/add_book_screen.dart';
 import 'package:book_buddy_app/features/reading_hub/reading_hub_screen.dart';
 import 'package:book_buddy_shared/book_buddy_shared.dart';
 import 'package:flutter/material.dart';
+import 'package:flutter/services.dart';
 import 'package:flutter_riverpod/flutter_riverpod.dart';
 import 'package:flutter_test/flutter_test.dart';
 import 'package:shared_preferences/shared_preferences.dart';
@@ -194,7 +197,7 @@ void main() {
         .value;
     double panelLeft() =>
         tester.getTopLeft(find.byKey(const Key('book_panel'))).dx;
-    const narrowShelf = 1440 * 5 / 11;
+    const narrowShelf = 420.0; // 30% of 1440, capped at 420
     const valleyCard = Key('book_card_11111111-1111-4111-8111-111111111111');
     const riverCard = Key('book_card_22222222-2222-4222-8222-222222222222');
     final close = find.byKey(const Key('close_split_book'));
@@ -304,6 +307,212 @@ void main() {
     expectShelfAlone(tester);
   });
 
+  testWidgets('Beside an open book the shelf becomes a compact list', (
+    tester,
+  ) async {
+    await pumpSized(tester, const Size(1440, 1000));
+    final list = find.byKey(const Key('shelf_list'));
+    expect(list, findsNothing); // covers grid
+
+    await tester.tap(
+      find.byKey(const Key('book_card_11111111-1111-4111-8111-111111111111')),
+    );
+    await tester.pumpAndSettle();
+    expect(list, findsOneWidget);
+    // Each book is a short row.
+    expect(
+      tester
+          .getSize(
+            find.byKey(
+              const Key('book_card_22222222-2222-4222-8222-222222222222'),
+            ),
+          )
+          .height,
+      lessThan(100),
+    );
+
+    await tester.tap(find.byKey(const Key('close_split_book')));
+    await tester.pumpAndSettle();
+    expect(list, findsNothing);
+  });
+
+  testWidgets('Keyboard: ↑/↓ change book, Ctrl+\\ hides the shelf, Ctrl+F '
+      'searches, Esc steps back', (tester) async {
+    await pumpSized(tester, const Size(1440, 1000));
+    const ids = [
+      '11111111-1111-4111-8111-111111111111',
+      '22222222-2222-4222-8222-222222222222',
+    ];
+    final container = ProviderScope.containerOf(
+      tester.element(find.byType(BookshelfScreen)),
+    );
+    String? selected() => container.read(selectedBookProvider);
+    Future<void> press(LogicalKeyboardKey key, {bool ctrl = false}) async {
+      if (ctrl) await tester.sendKeyDownEvent(LogicalKeyboardKey.controlLeft);
+      await tester.sendKeyEvent(key);
+      if (ctrl) await tester.sendKeyUpEvent(LogicalKeyboardKey.controlLeft);
+      await tester.pumpAndSettle();
+    }
+
+    await tester.tap(find.byKey(Key('book_card_${ids[0]}')));
+    await tester.pumpAndSettle();
+    // Shelf order as shown in the list, top to bottom.
+    final order = [...ids]
+      ..sort(
+        (a, b) => tester
+            .getTopLeft(find.byKey(Key('book_card_$a')))
+            .dy
+            .compareTo(tester.getTopLeft(find.byKey(Key('book_card_$b'))).dy),
+      );
+    await tester.tap(find.byKey(Key('book_card_${order[0]}')));
+    await tester.pumpAndSettle();
+
+    await press(LogicalKeyboardKey.arrowDown);
+    expect(selected(), order[1]);
+    await press(LogicalKeyboardKey.arrowDown); // last → wraps to the first
+    expect(selected(), order[0]);
+    await press(LogicalKeyboardKey.arrowUp); // first → wraps to the last
+    expect(selected(), order[1]);
+    await press(LogicalKeyboardKey.arrowUp);
+    expect(selected(), order[0]);
+
+    await press(LogicalKeyboardKey.backslash, ctrl: true);
+    expect(container.read(shelfHiddenProvider), isTrue);
+    await press(LogicalKeyboardKey.backslash, ctrl: true);
+    expect(container.read(shelfHiddenProvider), isFalse);
+
+    // Ctrl+F brings the shelf back if needed and focuses the search.
+    await press(LogicalKeyboardKey.backslash, ctrl: true);
+    await press(LogicalKeyboardKey.keyF, ctrl: true);
+    expect(container.read(shelfHiddenProvider), isFalse);
+    final searchFocus = tester
+        .widget<TextField>(find.byKey(const Key('shelf_search_field')))
+        .focusNode!;
+    expect(searchFocus.hasFocus, isTrue);
+
+    // Esc first leaves the search field, then closes the book.
+    await press(LogicalKeyboardKey.escape);
+    expect(searchFocus.hasFocus, isFalse);
+    expect(selected(), order[0]);
+    await press(LogicalKeyboardKey.escape);
+    expect(selected(), isNull);
+  });
+
+  testWidgets('Keyboard on the cover grid: arrows move between covers, '
+      'Enter opens one', (tester) async {
+    await pumpSized(tester, const Size(1440, 1000));
+    final container = ProviderScope.containerOf(
+      tester.element(find.byType(BookshelfScreen)),
+    );
+    Finder card(String id) => find.byKey(Key('book_card_$id'));
+    // Covers left to right as shown.
+    final order =
+        [
+          '11111111-1111-4111-8111-111111111111',
+          '22222222-2222-4222-8222-222222222222',
+        ]..sort(
+          (a, b) => tester
+              .getTopLeft(card(a))
+              .dx
+              .compareTo(tester.getTopLeft(card(b)).dx),
+        );
+    bool focused(String id) => tester
+        .widget<InkWell>(
+          find.descendant(of: card(id), matching: find.byType(InkWell)).first,
+        )
+        .focusNode!
+        .hasPrimaryFocus;
+    Future<void> press(LogicalKeyboardKey key) async {
+      await tester.sendKeyEvent(key);
+      await tester.pumpAndSettle();
+    }
+
+    await press(LogicalKeyboardKey.arrowRight); // first press: first cover
+    expect(focused(order[0]), isTrue);
+    await press(LogicalKeyboardKey.arrowRight);
+    expect(focused(order[1]), isTrue);
+    await press(LogicalKeyboardKey.arrowLeft);
+    expect(focused(order[0]), isTrue);
+    await press(LogicalKeyboardKey.arrowRight);
+
+    await press(LogicalKeyboardKey.enter);
+    expect(container.read(selectedBookProvider), order[1]);
+
+    // After closing, the arrows pick up from the book that was open.
+    await press(LogicalKeyboardKey.escape);
+    expect(container.read(selectedBookProvider), isNull);
+    await press(LogicalKeyboardKey.arrowDown);
+    expect(focused(order[1]), isTrue);
+  });
+
+  testWidgets('Keyboard on the cover grid reaches every book and stays '
+      'in the grid', (tester) async {
+    // 900 wide: four covers per row, so the fifth starts a second row.
+    tester.view.physicalSize = const Size(900, 800);
+    tester.view.devicePixelRatio = 1.0;
+    addTearDown(tester.view.reset);
+    final ids = [
+      for (var i = 1; i <= 5; i++)
+        '$i$i$i$i$i$i$i$i-1111-4111-8111-111111111111',
+    ];
+    final api = FakeBookBuddyApiClient([
+      for (final (i, id) in ids.indexed)
+        Book(
+          id: id,
+          userId: UserAccount.localOwnerId,
+          title: 'Book $i',
+          authors: const ['Mara Hart'],
+          medium: BookMedium.physical,
+          status: ReadingStatus.reading,
+          createdAt: now,
+          // Most recently read first, so shelf order is Book 0..4.
+          updatedAt: now.subtract(Duration(days: i)),
+        ),
+    ]);
+    await tester.pumpWidget(
+      ProviderScope(
+        overrides: [apiClientProvider.overrideWithValue(api)],
+        child: const BookBuddyApp(),
+      ),
+    );
+    await tester.pumpAndSettle();
+    int? focusedIndex() {
+      for (final (i, id) in ids.indexed) {
+        final node = tester
+            .widget<InkWell>(
+              find
+                  .descendant(
+                    of: find.byKey(Key('book_card_$id')),
+                    matching: find.byType(InkWell),
+                  )
+                  .first,
+            )
+            .focusNode!;
+        if (node.hasPrimaryFocus) return i;
+      }
+      return null;
+    }
+
+    Future<int?> press(LogicalKeyboardKey key) async {
+      await tester.sendKeyEvent(key);
+      await tester.pumpAndSettle();
+      return focusedIndex();
+    }
+
+    // → walks every book, wrapping onto the second row and from the last
+    // book back to the first, never leaving the grid.
+    final walked = [
+      for (var i = 0; i < 6; i++) await press(LogicalKeyboardKey.arrowRight),
+    ];
+    expect(walked, [0, 1, 2, 3, 4, 0]);
+    // ← from the first book wraps to the last.
+    expect(await press(LogicalKeyboardKey.arrowLeft), 4);
+    expect(await press(LogicalKeyboardKey.arrowUp), 0); // same column
+    expect(await press(LogicalKeyboardKey.arrowUp), 0); // top row
+    expect(await press(LogicalKeyboardKey.arrowDown), 4);
+    expect(await press(LogicalKeyboardKey.arrowLeft), 3); // wraps back
+  });
+
   testWidgets('Narrow window: the book replaces the shelf, Back returns', (
     tester,
   ) async {
@@ -372,20 +581,20 @@ void main() {
     expect(find.byTooltip('Hide shelf'), findsOneWidget);
 
     double shelfWidth() => visibleShelfWidth(tester);
-    expect(shelfWidth(), greaterThan(600));
+    expect(shelfWidth(), greaterThan(300));
 
     await tester.tap(find.byKey(const Key('toggle_shelf')));
     await tester.pump();
     await tester.pump(const Duration(milliseconds: 130));
     final midway = shelfWidth();
-    expect(midway, inExclusiveRange(0, 600)); // it slides
+    expect(midway, inExclusiveRange(0, 420)); // it slides
     await tester.pumpAndSettle();
     expect(shelfWidth(), 0);
     expect(find.byTooltip('Show shelf'), findsOneWidget);
 
     await tester.tap(find.byKey(const Key('toggle_shelf')));
     await tester.pumpAndSettle();
-    expect(shelfWidth(), greaterThan(600));
+    expect(shelfWidth(), greaterThan(300));
 
     // Back closes the book.
     final handled = await tester.binding.handlePopRoute();

@@ -1,9 +1,11 @@
 import 'package:book_buddy_shared/book_buddy_shared.dart';
 import 'package:flutter/material.dart';
+import 'package:flutter/services.dart';
 import 'package:flutter_riverpod/flutter_riverpod.dart';
 import 'package:go_router/go_router.dart';
 
 import '../../core/api_client.dart';
+import '../../core/keyboard_shortcuts.dart';
 import '../../core/selected_book.dart';
 import '../../core/widgets/error_state.dart';
 import '../../app/book_pages.dart';
@@ -43,10 +45,37 @@ class _BookshelfScreenState extends ConsumerState<BookshelfScreen> {
   final _paneKeys = <String, GlobalKey<_BookPaneState>>{};
 
   final TextEditingController _searchController = TextEditingController();
+  final _searchFocus = FocusNode(debugLabel: 'shelf search');
+  /// Holds keyboard focus for the shortcuts. Skipped by arrow-key and Tab
+  /// navigation: it spans the whole screen, so its centre would otherwise
+  /// count as a neighbour of the covers.
+  final _homeFocus = FocusNode(debugLabel: 'home', skipTraversal: true);
+
+  /// Keyboard focus for each cover in the grid, so arrow keys can start
+  /// from one.
+  final _coverFocus = <String, FocusNode>{};
+
+  /// The book most recently open; arrow keys on the grid start from it.
+  String? _lastOpenedId;
+
+  FocusNode _coverFocusFor(String bookId) => _coverFocus.putIfAbsent(
+    bookId,
+    () => FocusNode(debugLabel: 'cover $bookId'),
+  );
+  final _listScroll = ScrollController();
+
+  /// The books as currently shown (filtered and sorted), for ↑/↓.
+  List<Book> _visibleBooks = const [];
 
   @override
   void dispose() {
     _searchController.dispose();
+    _searchFocus.dispose();
+    _homeFocus.dispose();
+    for (final node in _coverFocus.values) {
+      node.dispose();
+    }
+    _listScroll.dispose();
     super.dispose();
   }
 
@@ -90,9 +119,12 @@ class _BookshelfScreenState extends ConsumerState<BookshelfScreen> {
     // Phones: the full action row leaves the title too little room, so the
     // sync status shrinks to an icon and Scan/Settings move to a menu.
     final width = MediaQuery.sizeOf(context).width;
-    final compact = width < 600;
     final split = width >= splitPaneMinWidth;
     final selectedId = ref.watch(selectedBookProvider);
+    // Beside an open book the shelf is a narrow list, with a phone-style
+    // app bar to match.
+    final besideBook = split && selectedId != null;
+    final compact = width < 600 || besideBook;
     // The reader takes the whole window; otherwise the reader's choice.
     final hideShelf =
         selectedId != null &&
@@ -208,11 +240,17 @@ class _BookshelfScreenState extends ConsumerState<BookshelfScreen> {
             child: TextField(
               key: const Key('shelf_search_field'),
               controller: _searchController,
+              focusNode: _searchFocus,
               onChanged: (value) =>
                   ref.read(shelfSearchQueryProvider.notifier).state = value,
               decoration: InputDecoration(
                 isDense: true,
-                hintText: 'Filter your shelf by title, author, or ISBN...',
+                hintText: besideBook
+                    ? withShortcut('Filter your shelf', 'F')
+                    : withShortcut(
+                        'Filter your shelf by title, author, or ISBN...',
+                        'F',
+                      ),
                 prefixIcon: const Icon(Icons.search_rounded),
                 suffixIcon: searchQuery.isNotEmpty
                     ? IconButton(
@@ -371,6 +409,25 @@ class _BookshelfScreenState extends ConsumerState<BookshelfScreen> {
                   );
                 }
 
+                _visibleBooks = books;
+                if (besideBook) {
+                  return ListView.builder(
+                    key: const Key('shelf_list'),
+                    controller: _listScroll,
+                    padding: const EdgeInsets.fromLTRB(12, 4, 12, 88),
+                    itemExtent: _BookListTile.extent,
+                    itemCount: books.length,
+                    itemBuilder: (context, index) {
+                      final book = books[index];
+                      return _BookListTile(
+                        book: book,
+                        cachedCoverUrl: apiClient.resolveBookCoverUrl(book),
+                        selected: book.id == selectedId,
+                        onTap: () => openBook(book),
+                      );
+                    },
+                  );
+                }
                 return LayoutBuilder(
                   builder: (context, constraints) {
                     final crossAxisCount = (constraints.maxWidth / 200)
@@ -389,6 +446,7 @@ class _BookshelfScreenState extends ConsumerState<BookshelfScreen> {
                         final book = books[index];
                         return _BookCoverCard(
                           book: book,
+                          focusNode: _coverFocusFor(book.id),
                           cachedCoverUrl: apiClient.resolveBookCoverUrl(book),
                           selected: book.id == selectedId,
                           onTap: () => openBook(book),
@@ -418,9 +476,10 @@ class _BookshelfScreenState extends ConsumerState<BookshelfScreen> {
           );
 
     if (!split) {
-      return _backClosesBook(
-        _BookOverShelf(shelf: shelf, book: pane),
-        selectedId,
+      return _withShortcuts(
+        _backClosesBook(_BookOverShelf(shelf: shelf, book: pane), selectedId),
+        split: false,
+        bookId: selectedId,
       );
     }
 
@@ -431,7 +490,191 @@ class _BookshelfScreenState extends ConsumerState<BookshelfScreen> {
     );
     // Always wrapped (Back simply leaves the app when no book is open), so
     // opening or closing a book doesn't rebuild the panels mid-animation.
-    return _backClosesBook(body, selectedId);
+    return _withShortcuts(
+      _backClosesBook(body, selectedId),
+      split: true,
+      bookId: selectedId,
+    );
+  }
+
+  /// Steps back from the open book: out of the page open inside it, else
+  /// back to the shelf.
+  void _stepBack(String bookId) {
+    final paneNavigator = _paneKeys[bookId]?.currentState?.navigator;
+    if (paneNavigator != null && paneNavigator.canPop()) {
+      paneNavigator.pop();
+    } else {
+      closeSelectedBook(ref);
+    }
+  }
+
+  /// ⌘F search · Esc back · ⌘\ hide/show shelf · ↑/↓ previous/next book.
+  Widget _withShortcuts(
+    Widget child, {
+    required bool split,
+    required String? bookId,
+  }) {
+    final besideBook = split && bookId != null;
+    if (bookId != null) _lastOpenedId = bookId;
+    // The cover grid is on screen (no book open).
+    final onGrid = bookId == null;
+    return CallbackShortcuts(
+      bindings: {
+        commandKey(LogicalKeyboardKey.keyF): () {
+          // In one panel the shelf is underneath the book.
+          if (!split && bookId != null) return;
+          if (besideBook && ref.read(shelfHiddenProvider)) {
+            // The hidden shelf can't take focus until it's back.
+            ref.read(shelfHiddenProvider.notifier).set(false);
+            WidgetsBinding.instance.addPostFrameCallback(
+              (_) => _searchFocus.requestFocus(),
+            );
+          } else {
+            _searchFocus.requestFocus();
+          }
+        },
+        const SingleActivator(LogicalKeyboardKey.escape): () {
+          if (textFieldHasFocus || (onGrid && _focusedCover() != null)) {
+            // Back to the home screen, so the shortcuts keep working.
+            _homeFocus.requestFocus();
+          } else if (bookId != null) {
+            _stepBack(bookId);
+          }
+        },
+        if (onGrid)
+          for (final (key, direction) in const [
+            (LogicalKeyboardKey.arrowUp, TraversalDirection.up),
+            (LogicalKeyboardKey.arrowDown, TraversalDirection.down),
+            (LogicalKeyboardKey.arrowLeft, TraversalDirection.left),
+            (LogicalKeyboardKey.arrowRight, TraversalDirection.right),
+          ])
+            SingleActivator(key): () => _moveCoverFocus(direction),
+        if (besideBook) ...{
+          commandKey(LogicalKeyboardKey.backslash): () {
+            final hidden = ref.read(shelfHiddenProvider);
+            ref.read(shelfHiddenProvider.notifier).set(!hidden);
+          },
+          const SingleActivator(LogicalKeyboardKey.arrowUp): () =>
+              _moveSelection(bookId, -1),
+          const SingleActivator(LogicalKeyboardKey.arrowDown): () =>
+              _moveSelection(bookId, 1),
+        },
+      },
+      // Keeps keyboard focus on the home screen so the shortcuts work
+      // before anything has been clicked.
+      child: Focus(focusNode: _homeFocus, autofocus: true, child: child),
+    );
+  }
+
+  /// The id of the cover with keyboard focus, if any.
+  String? _focusedCover() {
+    for (final MapEntry(:key, :value) in _coverFocus.entries) {
+      if (value.hasPrimaryFocus) return key;
+    }
+    return null;
+  }
+
+  /// Arrow keys on the cover grid: the first press focuses a cover (the
+  /// book last open, else the first). After that ←/→ step through the
+  /// books in shelf order, wrapping between rows and from the last book
+  /// back to the first; ↑/↓ move to the cover above or below. Focus never
+  /// leaves the grid.
+  void _moveCoverFocus(TraversalDirection direction) {
+    final books = _visibleBooks;
+    if (books.isEmpty) return;
+    final focused = _focusedCover();
+    final String? target;
+    if (focused == null) {
+      target = books.any((b) => b.id == _lastOpenedId)
+          ? _lastOpenedId
+          : books.first.id;
+    } else {
+      final index = books.indexWhere((b) => b.id == focused);
+      target = switch (direction) {
+        // Wraps around: past the last book back to the first, and back.
+        TraversalDirection.right => books[(index + 1) % books.length].id,
+        TraversalDirection.left =>
+          books[(index - 1 + books.length) % books.length].id,
+        TraversalDirection.up || TraversalDirection.down => _coverInColumn(
+          focused,
+          down: direction == TraversalDirection.down,
+        ),
+      };
+    }
+    if (target == null) return;
+    final node = _coverFocusFor(target)..requestFocus();
+    final context = node.context;
+    if (context != null) {
+      Scrollable.ensureVisible(
+        context,
+        alignmentPolicy: direction == TraversalDirection.up
+            ? ScrollPositionAlignmentPolicy.keepVisibleAtStart
+            : ScrollPositionAlignmentPolicy.keepVisibleAtEnd,
+        duration: const Duration(milliseconds: 160),
+      );
+    }
+  }
+
+  /// The cover in the next row up or down nearest to [fromId]'s column.
+  String? _coverInColumn(String fromId, {required bool down}) {
+    Rect? rectOf(String id) {
+      final box = _coverFocus[id]?.context?.findRenderObject();
+      if (box is! RenderBox || !box.attached) return null;
+      return box.localToGlobal(Offset.zero) & box.size;
+    }
+
+    final from = rectOf(fromId);
+    if (from == null) return null;
+    String? best;
+    (double, double)? bestScore;
+    for (final book in _visibleBooks) {
+      final rect = rectOf(book.id);
+      if (rect == null) continue;
+      final inDirection = down
+          ? rect.top >= from.bottom - 1
+          : rect.bottom <= from.top + 1;
+      if (!inDirection) continue;
+      // Nearest row first, then nearest column.
+      final score = (
+        (down ? rect.top - from.bottom : from.top - rect.bottom).abs(),
+        (rect.center.dx - from.center.dx).abs(),
+      );
+      if (bestScore == null ||
+          score.$1 < bestScore.$1 - 1 ||
+          (score.$1 <= bestScore.$1 + 1 && score.$2 < bestScore.$2)) {
+        best = book.id;
+        bestScore = score;
+      }
+    }
+    return best;
+  }
+
+  /// Opens the book [delta] places from [bookId] in the shelf as shown,
+  /// wrapping around the ends of the list, and scrolls to keep it in view.
+  void _moveSelection(String bookId, int delta) {
+    final books = _visibleBooks;
+    if (books.isEmpty) return;
+    final index = books.indexWhere((b) => b.id == bookId);
+    final next = index < 0
+        ? 0
+        : (index + delta + books.length) % books.length;
+    if (next == index) return;
+    selectBook(ref, books[next].id);
+    if (!_listScroll.hasClients) return;
+    final position = _listScroll.position;
+    final top = 4 + next * _BookListTile.extent;
+    final bottom = top + _BookListTile.extent;
+    final target = top < position.pixels
+        ? top
+        : bottom > position.pixels + position.viewportDimension
+        ? bottom - position.viewportDimension + 88
+        : null;
+    if (target == null) return;
+    _listScroll.animateTo(
+      target.clamp(0, position.maxScrollExtent),
+      duration: const Duration(milliseconds: 160),
+      curve: Curves.easeOut,
+    );
   }
 
   /// Android's Back (and the back gesture) steps back through the pages
@@ -442,12 +685,7 @@ class _BookshelfScreenState extends ConsumerState<BookshelfScreen> {
       canPop: bookId == null,
       onPopInvokedWithResult: (didPop, _) {
         if (didPop || bookId == null) return;
-        final paneNavigator = _paneKeys[bookId]?.currentState?.navigator;
-        if (paneNavigator != null && paneNavigator.canPop()) {
-          paneNavigator.pop();
-        } else {
-          closeSelectedBook(ref);
-        }
+        _stepBack(bookId);
       },
       child: child,
     );
@@ -476,7 +714,9 @@ class _SplitLayout extends StatefulWidget {
 
 class _SplitLayoutState extends State<_SplitLayout> {
   static const _slideDuration = Duration(milliseconds: 300);
-  static const _shelfShare = 5 / 11;
+  /// Beside a book the shelf is a list, so it needs far less room.
+  static double narrowShelfWidth(double window) =>
+      (window * 0.3).clamp(320.0, 420.0);
 
   /// The book in the panel; kept while the panel slides away.
   late Widget? _shownPane = widget.pane;
@@ -511,7 +751,7 @@ class _SplitLayoutState extends State<_SplitLayout> {
     return LayoutBuilder(
       builder: (context, constraints) {
         final width = constraints.maxWidth;
-        final narrowShelf = width * _shelfShare;
+        final narrowShelf = narrowShelfWidth(width);
         final open = widget.pane != null;
         final hidden = open && widget.hideShelf;
         final panelLeft = !open
@@ -890,9 +1130,139 @@ class _HealthBadge extends StatelessWidget {
   }
 }
 
+/// One row of the shelf shown as a list beside an open book.
+class _BookListTile extends StatelessWidget {
+  const _BookListTile({
+    required this.book,
+    required this.cachedCoverUrl,
+    required this.onTap,
+    required this.selected,
+  });
+
+  /// Row height, padding included (fixed, so ↑/↓ can scroll precisely).
+  static const extent = 92.0;
+
+  final Book book;
+  final String? cachedCoverUrl;
+  final VoidCallback onTap;
+  final bool selected;
+
+  @override
+  Widget build(BuildContext context) {
+    final theme = Theme.of(context);
+    final scheme = theme.colorScheme;
+    final bookmark = book.currentBookmark;
+    final progress = book.progressFraction;
+    final status = bookmark != null
+        ? (book.totalPages != null
+              ? 'Page ${bookmark.pageNumber} of ${book.totalPages}'
+              : 'Page ${bookmark.pageNumber}')
+        : book.status == ReadingStatus.finished
+        ? 'Finished'
+        : book.totalPages != null
+        ? '${book.totalPages} pages'
+        : null;
+
+    return Padding(
+      padding: const EdgeInsets.symmetric(vertical: 3),
+      child: Material(
+        key: Key('book_card_${book.id}'),
+        color: selected ? scheme.secondaryContainer : Colors.transparent,
+        borderRadius: BorderRadius.circular(12),
+        clipBehavior: Clip.antiAlias,
+        child: InkWell(
+          onTap: onTap,
+          child: Padding(
+            padding: const EdgeInsets.symmetric(horizontal: 8, vertical: 6),
+            child: Row(
+              children: [
+                AspectRatio(
+                  aspectRatio: 2 / 3,
+                  child: BookCoverArtwork(
+                    title: book.title,
+                    authors: book.authors,
+                    primaryImageUrl: cachedCoverUrl,
+                    fallbackImageUrl: book.coverUrl,
+                    medium: book.medium,
+                    borderRadius: 6,
+                  ),
+                ),
+                const SizedBox(width: 12),
+                Expanded(
+                  child: Column(
+                    mainAxisAlignment: MainAxisAlignment.center,
+                    crossAxisAlignment: CrossAxisAlignment.start,
+                    children: [
+                      Text(
+                        book.title,
+                        maxLines: 1,
+                        overflow: TextOverflow.ellipsis,
+                        style: theme.textTheme.titleSmall?.copyWith(
+                          fontWeight: FontWeight.w700,
+                        ),
+                      ),
+                      if (book.authors.isNotEmpty)
+                        Text(
+                          book.authors.join(', '),
+                          maxLines: 1,
+                          overflow: TextOverflow.ellipsis,
+                          style: theme.textTheme.bodySmall,
+                        ),
+                      if (status != null) ...[
+                        const SizedBox(height: 4),
+                        Row(
+                          children: [
+                            Text(
+                              status,
+                              style: theme.textTheme.labelSmall?.copyWith(
+                                color: bookmark != null
+                                    ? scheme.primary
+                                    : book.status == ReadingStatus.finished
+                                    ? Colors.green.shade700
+                                    : null,
+                                fontWeight: FontWeight.w600,
+                              ),
+                            ),
+                            if (progress != null) ...[
+                              const SizedBox(width: 8),
+                              Expanded(
+                                child: LinearProgressIndicator(
+                                  value: progress,
+                                  borderRadius: BorderRadius.circular(4),
+                                ),
+                              ),
+                            ],
+                          ],
+                        ),
+                      ],
+                    ],
+                  ),
+                ),
+                if (book.hasVirtualCopy)
+                  Padding(
+                    padding: const EdgeInsets.only(left: 6),
+                    child: Tooltip(
+                      message: 'Virtual copy linked',
+                      child: Icon(
+                        Icons.auto_awesome_rounded,
+                        size: 16,
+                        color: scheme.tertiary,
+                      ),
+                    ),
+                  ),
+              ],
+            ),
+          ),
+        ),
+      ),
+    );
+  }
+}
+
 class _BookCoverCard extends StatelessWidget {
   const _BookCoverCard({
     required this.book,
+    this.focusNode,
     required this.cachedCoverUrl,
     required this.onTap,
     this.selected = false,
@@ -901,6 +1271,7 @@ class _BookCoverCard extends StatelessWidget {
   final Book book;
   final String? cachedCoverUrl;
   final VoidCallback onTap;
+  final FocusNode? focusNode;
 
   /// Open beside the shelf (wide layout).
   final bool selected;
@@ -921,6 +1292,7 @@ class _BookCoverCard extends StatelessWidget {
             )
           : null,
       child: InkWell(
+        focusNode: focusNode,
         onTap: onTap,
         child: Padding(
           padding: const EdgeInsets.all(10),
