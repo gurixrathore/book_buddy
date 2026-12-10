@@ -4,6 +4,7 @@ import 'package:flutter_riverpod/flutter_riverpod.dart';
 import 'package:go_router/go_router.dart';
 import 'package:url_launcher/url_launcher.dart';
 
+import '../../core/widgets/markdown_lite.dart';
 import '../../core/api_client.dart';
 import 'annotation_composer_sheet.dart';
 import 'annotation_style.dart';
@@ -213,7 +214,7 @@ class _AnnotationBody extends ConsumerWidget {
                       padding: EdgeInsets.only(
                         top: a.highlightedText != null ? 8 : 0,
                       ),
-                      child: _MarkdownLite(a.noteText!),
+                      child: MarkdownLite(a.noteText!),
                     ),
                 ],
               ),
@@ -511,62 +512,6 @@ class _Badge extends StatelessWidget {
           color: scheme.onSecondaryContainer,
         ),
       ),
-    );
-  }
-}
-
-/// Small Markdown subset for notes: **bold**, *italic*, `code`, and
-/// "- " bullet lines. Anything else is shown as written.
-class _MarkdownLite extends StatelessWidget {
-  const _MarkdownLite(this.source);
-  final String source;
-
-  static final _inline = RegExp(r'\*\*(.+?)\*\*|\*(.+?)\*|`(.+?)`');
-
-  List<InlineSpan> _spans(String line, TextStyle base) {
-    final spans = <InlineSpan>[];
-    var last = 0;
-    for (final m in _inline.allMatches(line)) {
-      if (m.start > last) spans.add(TextSpan(text: line.substring(last, m.start)));
-      if (m.group(1) != null) {
-        spans.add(TextSpan(text: m.group(1), style: const TextStyle(fontWeight: FontWeight.w700)));
-      } else if (m.group(2) != null) {
-        spans.add(TextSpan(text: m.group(2), style: const TextStyle(fontStyle: FontStyle.italic)));
-      } else {
-        spans.add(TextSpan(text: m.group(3), style: base.copyWith(fontFamily: 'monospace')));
-      }
-      last = m.end;
-    }
-    if (last < line.length) spans.add(TextSpan(text: line.substring(last)));
-    return spans;
-  }
-
-  @override
-  Widget build(BuildContext context) {
-    final base = Theme.of(context).textTheme.bodyMedium ?? const TextStyle();
-    final lines = source.split('\n');
-    return Column(
-      crossAxisAlignment: CrossAxisAlignment.start,
-      children: [
-        for (final line in lines)
-          if (RegExp(r'^\s*[-*] ').hasMatch(line))
-            Row(
-              crossAxisAlignment: CrossAxisAlignment.start,
-              children: [
-                const Text('•  '),
-                Expanded(
-                  child: Text.rich(
-                    TextSpan(
-                      style: base,
-                      children: _spans(line.replaceFirst(RegExp(r'^\s*[-*] '), ''), base),
-                    ),
-                  ),
-                ),
-              ],
-            )
-          else
-            Text.rich(TextSpan(style: base, children: _spans(line, base))),
-      ],
     );
   }
 }

@@ -110,6 +110,7 @@ class _EditBookSheetState extends ConsumerState<EditBookSheet> {
       );
       ref.invalidate(bookDetailProvider(widget.book.id));
       ref.invalidate(bookmarkHistoryProvider(widget.book.id));
+      ref.invalidate(summariesProvider(widget.book.id));
       ref.invalidate(bookshelfListProvider);
 
       if (!mounted) return;
