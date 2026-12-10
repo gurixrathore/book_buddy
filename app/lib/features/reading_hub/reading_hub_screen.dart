@@ -3,16 +3,27 @@ import 'package:flutter/material.dart';
 import 'package:flutter_riverpod/flutter_riverpod.dart';
 import 'package:go_router/go_router.dart';
 
+import '../../app/book_pages.dart';
 import '../../core/api_client.dart';
+import '../../core/selected_book.dart';
+import '../../core/widgets/error_state.dart';
 import '../bookshelf/widgets/book_cover_artwork.dart';
 import '../virtual_copy/link_virtual_copy_sheet.dart';
 import 'edit_book_sheet.dart';
 import 'put_back_on_shelf_sheet.dart';
 
 class ReadingHubScreen extends ConsumerStatefulWidget {
-  const ReadingHubScreen({super.key, required this.bookId});
+  const ReadingHubScreen({
+    super.key,
+    required this.bookId,
+    this.inHomePane = false,
+  });
 
   final String bookId;
+
+  /// Shown in the book panel of the home screen (beside the shelf when the
+  /// window is wide, in its place when narrow) rather than as its own page.
+  final bool inHomePane;
 
   @override
   ConsumerState<ReadingHubScreen> createState() => _ReadingHubScreenState();
@@ -55,7 +66,7 @@ class _ReadingHubScreenState extends ConsumerState<ReadingHubScreen> {
         ),
       );
       if (start == true && mounted) {
-        context.push('/books/${book.id}/trivia?mode=cool-down');
+        openBookPage(context, '/books/${book.id}/trivia?mode=cool-down');
         return;
       }
     }
@@ -67,7 +78,7 @@ class _ReadingHubScreenState extends ConsumerState<ReadingHubScreen> {
               ? SnackBarAction(
                   label: 'Check position',
                   onPressed: () =>
-                      context.push('/books/${book.id}/virtual-copy'),
+                      openBookPage(context, '/books/${book.id}/virtual-copy'),
                 )
               : null,
         ),
@@ -102,8 +113,10 @@ class _ReadingHubScreenState extends ConsumerState<ReadingHubScreen> {
           action: book.hasVirtualCopy && book.currentBookmark != null
               ? SnackBarAction(
                   label: 'Warm-up quiz',
-                  onPressed: () =>
-                      context.push('/books/${book.id}/trivia?mode=warm-up'),
+                  onPressed: () => openBookPage(
+                    context,
+                    '/books/${book.id}/trivia?mode=warm-up',
+                  ),
                 )
               : null,
         ),
@@ -111,14 +124,18 @@ class _ReadingHubScreenState extends ConsumerState<ReadingHubScreen> {
     } catch (e) {
       if (!mounted) return;
       ScaffoldMessenger.of(context).showSnackBar(
-        SnackBar(content: Text('Could not update reading state: $e')),
+        SnackBar(
+          content: Text(
+            'Could not update reading state: ${describeApiError(e)}',
+          ),
+        ),
       );
     }
   }
 
   Future<void> _openVirtualCopy(Book book) async {
     if (book.hasVirtualCopy) {
-      await context.push('/books/${book.id}/virtual-copy');
+      await openBookPage(context, '/books/${book.id}/virtual-copy');
       return;
     }
     final linked = await LinkVirtualCopySheet.show(context, book: book);
@@ -131,7 +148,7 @@ class _ReadingHubScreenState extends ConsumerState<ReadingHubScreen> {
         ),
       ),
     );
-    await context.push('/books/${book.id}/virtual-copy');
+    await openBookPage(context, '/books/${book.id}/virtual-copy');
   }
 
   Future<void> _openEditBook(Book book) async {
@@ -141,7 +158,9 @@ class _ReadingHubScreenState extends ConsumerState<ReadingHubScreen> {
       ScaffoldMessenger.of(context).showSnackBar(
         SnackBar(content: Text('Removed "${book.title}" from your bookshelf.')),
       );
-      if (context.canPop()) {
+      if (widget.inHomePane) {
+        _close();
+      } else if (context.canPop()) {
         context.pop();
       } else {
         context.go('/');
@@ -163,9 +182,53 @@ class _ReadingHubScreenState extends ConsumerState<ReadingHubScreen> {
     } catch (e) {
       if (!mounted) return;
       ScaffoldMessenger.of(context).showSnackBar(
-        SnackBar(content: Text('Could not delete bookmark: $e')),
+        SnackBar(
+          content: Text('Could not delete bookmark: ${describeApiError(e)}'),
+        ),
       );
     }
+  }
+
+  /// App bar for the loading and error views; keeps the Close button when
+  /// shown beside the shelf.
+  PreferredSizeWidget _plainAppBar() => AppBar(
+    title: const Text('Reading Hub'),
+    automaticallyImplyLeading: !widget.inHomePane,
+    leading: _leading(),
+    actions: [?_shelfToggle(), const SizedBox(width: 8)],
+  );
+
+  bool get _besideShelf =>
+      widget.inHomePane &&
+      MediaQuery.sizeOf(context).width >= splitPaneMinWidth;
+
+  void _close() => closeSelectedBook(ref);
+
+  /// Close (two-panel view) or Back to the shelf (one panel); null when
+  /// this is its own page and the usual back button applies.
+  Widget? _leading() {
+    if (!widget.inHomePane) return null;
+    return _besideShelf
+        ? IconButton(
+            key: const Key('close_split_book'),
+            tooltip: 'Close',
+            icon: const Icon(Icons.close_rounded),
+            onPressed: _close,
+          )
+        : BackButton(key: const Key('back_to_shelf'), onPressed: _close);
+  }
+
+  Widget? _shelfToggle() {
+    if (!_besideShelf) return null;
+    final hidden = ref.watch(shelfHiddenProvider);
+    return IconButton(
+      key: const Key('toggle_shelf'),
+      tooltip: hidden ? 'Show shelf' : 'Hide shelf',
+      icon: Icon(
+        hidden ? Icons.view_sidebar_outlined : Icons.open_in_full_rounded,
+      ),
+      onPressed: () => ref.read(shelfHiddenProvider.notifier).set(!hidden),
+    );
   }
 
   @override
@@ -176,45 +239,41 @@ class _ReadingHubScreenState extends ConsumerState<ReadingHubScreen> {
 
     return bookAsync.when(
       loading: () => Scaffold(
-        appBar: AppBar(title: const Text('Reading Hub')),
+        appBar: _plainAppBar(),
         body: const Center(child: CircularProgressIndicator()),
       ),
-      error: (err, _) => Scaffold(
-        appBar: AppBar(title: const Text('Reading Hub')),
-        body: Center(
-          child: Padding(
-            padding: const EdgeInsets.all(24),
-            child: Column(
-              mainAxisSize: MainAxisSize.min,
-              children: [
-                const Icon(Icons.error_outline_rounded, size: 48),
-                const SizedBox(height: 12),
-                Text('Could not load book: $err', textAlign: TextAlign.center),
-                const SizedBox(height: 16),
-                FilledButton.tonalIcon(
-                  onPressed: () {
-                    ref.invalidate(bookDetailProvider(widget.bookId));
-                    ref.invalidate(bookmarkHistoryProvider(widget.bookId));
-                    ref.invalidate(summariesProvider(widget.bookId));
-                  },
-                  icon: const Icon(Icons.refresh_rounded),
-                  label: const Text('Retry'),
-                ),
-              ],
-            ),
+      error: (err, _) {
+        if (widget.inHomePane && apiErrorStatus(err) == 404) {
+          WidgetsBinding.instance.addPostFrameCallback((_) {
+            if (mounted) _close();
+          });
+        }
+        return Scaffold(
+          appBar: _plainAppBar(),
+          body: ErrorState(
+            title: 'Couldn’t load this book',
+            error: err,
+            onRetry: () {
+              ref.invalidate(bookDetailProvider(widget.bookId));
+              ref.invalidate(bookmarkHistoryProvider(widget.bookId));
+              ref.invalidate(summariesProvider(widget.bookId));
+            },
           ),
-        ),
-      ),
+        );
+      },
       data: (book) {
         final cachedCoverUrl = apiClient.resolveBookCoverUrl(book);
         return Scaffold(
           appBar: AppBar(
+            automaticallyImplyLeading: !widget.inHomePane,
+            leading: _leading(),
             title: Text(
               book.title,
               maxLines: 1,
               overflow: TextOverflow.ellipsis,
             ),
             actions: [
+              ?_shelfToggle(),
               IconButton(
                 tooltip: 'Edit Book Details',
                 icon: const Icon(Icons.edit_outlined),
@@ -224,6 +283,7 @@ class _ReadingHubScreenState extends ConsumerState<ReadingHubScreen> {
             ],
           ),
           floatingActionButton: FloatingActionButton.extended(
+            heroTag: 'bookmark_and_shelve_fab',
             key: const Key('hub_shelve_fab'),
             onPressed: () => _openPutBackOnShelf(book),
             icon: const Icon(Icons.bookmark_add_rounded),
@@ -701,7 +761,7 @@ class _NotebookCard extends ConsumerWidget {
     return Card(
       child: ListTile(
         key: const Key('notebook_card'),
-        onTap: () => context.push('/books/$bookId/notebook'),
+        onTap: () => openBookPage(context, '/books/$bookId/notebook'),
         contentPadding: const EdgeInsets.symmetric(horizontal: 16, vertical: 6),
         leading: CircleAvatar(
           backgroundColor: scheme.tertiaryContainer,
@@ -754,7 +814,7 @@ class _SummariesCard extends ConsumerWidget {
     return Card(
       child: ListTile(
         key: const Key('summaries_card'),
-        onTap: () => context.push('/books/${book.id}/summaries'),
+        onTap: () => openBookPage(context, '/books/${book.id}/summaries'),
         contentPadding: const EdgeInsets.symmetric(horizontal: 16, vertical: 6),
         leading: CircleAvatar(
           backgroundColor: scheme.secondaryContainer,
@@ -844,15 +904,19 @@ class _QuizCard extends ConsumerWidget {
                 children: [
                   OutlinedButton.icon(
                     key: const Key('start_cool_down'),
-                    onPressed: () =>
-                        context.push('/books/${book.id}/trivia?mode=cool-down'),
+                    onPressed: () => openBookPage(
+                      context,
+                      '/books/${book.id}/trivia?mode=cool-down',
+                    ),
                     icon: const Icon(Icons.history_edu_rounded),
                     label: const Text('Last session'),
                   ),
                   FilledButton.tonalIcon(
                     key: const Key('start_warm_up'),
-                    onPressed: () =>
-                        context.push('/books/${book.id}/trivia?mode=warm-up'),
+                    onPressed: () => openBookPage(
+                      context,
+                      '/books/${book.id}/trivia?mode=warm-up',
+                    ),
                     icon: const Icon(Icons.local_fire_department_rounded),
                     label: const Text('Warm-up before resuming'),
                   ),
@@ -866,7 +930,7 @@ class _QuizCard extends ConsumerWidget {
   }
 }
 
-class _BookmarkTimelineSection extends StatelessWidget {
+class _BookmarkTimelineSection extends ConsumerWidget {
   const _BookmarkTimelineSection({
     required this.book,
     required this.historyAsync,
@@ -878,7 +942,7 @@ class _BookmarkTimelineSection extends StatelessWidget {
   final ValueChanged<Bookmark> onDeleteBookmark;
 
   @override
-  Widget build(BuildContext context) {
+  Widget build(BuildContext context, WidgetRef ref) {
     final scheme = Theme.of(context).colorScheme;
     return Column(
       crossAxisAlignment: CrossAxisAlignment.start,
@@ -895,7 +959,12 @@ class _BookmarkTimelineSection extends StatelessWidget {
             padding: EdgeInsets.all(16),
             child: Center(child: CircularProgressIndicator()),
           ),
-          error: (err, _) => Text('Could not load bookmark history: $err'),
+          error: (err, _) => ErrorState(
+            title: 'Couldn’t load bookmark history',
+            error: err,
+            compact: true,
+            onRetry: () => ref.invalidate(bookmarkHistoryProvider(book.id)),
+          ),
           data: (bookmarks) {
             if (bookmarks.isEmpty) {
               return Card(

@@ -23,16 +23,21 @@ class IsbnScannerTab extends ConsumerStatefulWidget {
   ConsumerState<IsbnScannerTab> createState() => _IsbnScannerTabState();
 }
 
-class _IsbnScannerTabState extends ConsumerState<IsbnScannerTab> {
+class _IsbnScannerTabState extends ConsumerState<IsbnScannerTab>
+    with WidgetsBindingObserver {
   final TextEditingController _isbnController = TextEditingController();
   MobileScannerController? _scannerController;
   bool _lookingUp = false;
   String? _lastScannedIsbn;
   String? _statusMessage;
 
+  /// A valid ISBN that no catalog knows; offered for the manual form.
+  String? _notFoundIsbn;
+
   @override
   void initState() {
     super.initState();
+    WidgetsBinding.instance.addObserver(this);
     if (widget.enableLiveCamera) {
       _scannerController = MobileScannerController(
         formats: const [
@@ -45,9 +50,28 @@ class _IsbnScannerTabState extends ConsumerState<IsbnScannerTab> {
 
   @override
   void dispose() {
+    WidgetsBinding.instance.removeObserver(this);
     _isbnController.dispose();
     _scannerController?.dispose();
     super.dispose();
+  }
+
+  /// Releases the camera while the app is in the background and resumes
+  /// scanning when it comes back.
+  @override
+  void didChangeAppLifecycleState(AppLifecycleState state) {
+    final controller = _scannerController;
+    if (controller == null || !controller.value.hasCameraPermission) return;
+    switch (state) {
+      case AppLifecycleState.resumed:
+        controller.start().catchError((_) {});
+      case AppLifecycleState.inactive:
+      case AppLifecycleState.hidden:
+      case AppLifecycleState.paused:
+        controller.stop().catchError((_) {});
+      case AppLifecycleState.detached:
+        break;
+    }
   }
 
   Future<void> _lookupIsbnCode(String rawInput) async {
@@ -63,6 +87,7 @@ class _IsbnScannerTabState extends ConsumerState<IsbnScannerTab> {
     if (_lookingUp) return;
     setState(() {
       _lookingUp = true;
+      _notFoundIsbn = null;
       _statusMessage = 'Looking up ISBN $clean...';
     });
     HapticFeedback.mediumImpact();
@@ -91,31 +116,19 @@ class _IsbnScannerTabState extends ConsumerState<IsbnScannerTab> {
         widget.onBookAdded(lookup.existingShelfBook!);
       } else {
         setState(() {
-          _statusMessage =
-              'No catalog match found for ISBN $clean. You can add it manually.';
+          _statusMessage = null;
+          _notFoundIsbn = clean;
+          _lastScannedIsbn = null;
         });
-        _promptManualFallback(clean);
       }
     } catch (e) {
       if (!mounted) return;
       setState(() {
         _lookingUp = false;
-        _statusMessage = 'Lookup failed: $e';
+        _statusMessage = 'Lookup failed: ${describeApiError(e)}';
         _lastScannedIsbn = null;
       });
     }
-  }
-
-  void _promptManualFallback(String isbn) {
-    ScaffoldMessenger.of(context).showSnackBar(
-      SnackBar(
-        content: Text('ISBN $isbn not found in catalog.'),
-        action: SnackBarAction(
-          label: 'Fill Manual Form',
-          onPressed: () => widget.onFallbackToManualWithIsbn(isbn),
-        ),
-      ),
-    );
   }
 
   void _onBarcodeDetect(BarcodeCapture capture) {
@@ -155,6 +168,9 @@ class _IsbnScannerTabState extends ConsumerState<IsbnScannerTab> {
                           onDetect: _onBarcodeDetect,
                           errorBuilder: (context, error, _) {
                             return _CameraFallbackPlaceholder(
+                              permissionDenied:
+                                  error.errorCode ==
+                                  MobileScannerErrorCode.permissionDenied,
                               details: error.errorDetails?.message,
                             );
                           },
@@ -253,6 +269,41 @@ class _IsbnScannerTabState extends ConsumerState<IsbnScannerTab> {
               ),
             ],
           ),
+          if (_notFoundIsbn != null) ...[
+            const SizedBox(height: 10),
+            Card(
+              key: const Key('isbn_not_found'),
+              margin: EdgeInsets.zero,
+              child: Padding(
+                padding: const EdgeInsets.fromLTRB(16, 12, 12, 8),
+                child: Column(
+                  crossAxisAlignment: CrossAxisAlignment.end,
+                  children: [
+                    Row(
+                      crossAxisAlignment: CrossAxisAlignment.start,
+                      children: [
+                        const Icon(Icons.search_off_rounded),
+                        const SizedBox(width: 12),
+                        Expanded(
+                          child: Text(
+                            'No catalog has ISBN $_notFoundIsbn. Add the '
+                            'book yourself; the ISBN is filled in for you.',
+                          ),
+                        ),
+                      ],
+                    ),
+                    FilledButton.tonalIcon(
+                      key: const Key('isbn_not_found_add'),
+                      onPressed: () =>
+                          widget.onFallbackToManualWithIsbn(_notFoundIsbn!),
+                      icon: const Icon(Icons.edit_note_rounded),
+                      label: const Text('Add it manually'),
+                    ),
+                  ],
+                ),
+              ),
+            ),
+          ],
           if (_statusMessage != null) ...[
             const SizedBox(height: 10),
             Row(
@@ -280,9 +331,13 @@ class _IsbnScannerTabState extends ConsumerState<IsbnScannerTab> {
 }
 
 class _CameraFallbackPlaceholder extends StatelessWidget {
-  const _CameraFallbackPlaceholder({this.details});
+  const _CameraFallbackPlaceholder({
+    this.details,
+    this.permissionDenied = false,
+  });
 
   final String? details;
+  final bool permissionDenied;
 
   @override
   Widget build(BuildContext context) {
@@ -294,18 +349,31 @@ class _CameraFallbackPlaceholder extends StatelessWidget {
       child: Column(
         mainAxisSize: MainAxisSize.min,
         children: [
-          Icon(Icons.qr_code_scanner_rounded, size: 52, color: scheme.primary),
+          Icon(
+            permissionDenied
+                ? Icons.no_photography_rounded
+                : Icons.qr_code_scanner_rounded,
+            size: 52,
+            color: scheme.primary,
+          ),
           const SizedBox(height: 12),
           Text(
-            'Camera scanner unavailable',
+            permissionDenied
+                ? 'Camera access is off'
+                : 'Camera scanner unavailable',
             style: Theme.of(
               context,
             ).textTheme.titleMedium?.copyWith(fontWeight: FontWeight.w700),
           ),
           const SizedBox(height: 6),
           Text(
-            details ??
-                'Grant camera access to scan barcodes live, or type/paste the ISBN below.',
+            permissionDenied
+                ? 'To scan barcodes, allow camera access for Book Buddy in '
+                      'your device’s Settings, then come back here. You can '
+                      'also type the ISBN below.'
+                : details ??
+                      'Grant camera access to scan barcodes live, or '
+                      'type/paste the ISBN below.',
             textAlign: TextAlign.center,
             style: Theme.of(context).textTheme.bodySmall,
           ),

@@ -119,7 +119,7 @@ class _EditBookSheetState extends ConsumerState<EditBookSheet> {
       if (!mounted) return;
       setState(() {
         _saving = false;
-        _error = 'Failed to update book: $e';
+        _error = 'Could not update the book: ${describeApiError(e)}';
       });
     }
   }
@@ -159,7 +159,7 @@ class _EditBookSheetState extends ConsumerState<EditBookSheet> {
       if (!mounted) return;
       setState(() {
         _saving = false;
-        _error = 'Failed to remove book: $e';
+        _error = 'Could not remove the book: ${describeApiError(e)}';
       });
     }
   }

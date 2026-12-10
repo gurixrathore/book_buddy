@@ -13,8 +13,29 @@ class FakeBookBuddyApiClient implements BookBuddyApiClient {
   @override
   String get baseUrl => 'http://127.0.0.1:18085';
 
+  /// Set to simulate the server being unreachable.
+  bool offline = false;
+
+  DioException _unreachable(String path) {
+    final options = RequestOptions(
+      path: path,
+      baseUrl: 'http://192.168.4.53:18085',
+    );
+    return DioException(
+      requestOptions: options,
+      type: DioExceptionType.connectionError,
+    );
+  }
+
   @override
   Future<ServerHealthStatus> checkHealth() async {
+    if (offline) {
+      return ServerHealthStatus(
+        isOnline: false,
+        pgvectorEnabled: false,
+        errorMessage: describeApiError(_unreachable('/health')),
+      );
+    }
     return const ServerHealthStatus(isOnline: true, pgvectorEnabled: true);
   }
 
@@ -66,6 +87,7 @@ class FakeBookBuddyApiClient implements BookBuddyApiClient {
     ShelfFilter filter = ShelfFilter.all,
     String? searchQuery,
   }) async {
+    if (offline) throw _unreachable('/api/books');
     var result = _books.toList();
     switch (filter) {
       case ShelfFilter.all:
@@ -126,7 +148,21 @@ class FakeBookBuddyApiClient implements BookBuddyApiClient {
 
   @override
   Future<Book> getBook(String bookId) async {
-    return _books.firstWhere((b) => b.id == bookId);
+    if (offline) throw _unreachable('/api/books/$bookId');
+    final book = _books.where((b) => b.id == bookId).firstOrNull;
+    if (book == null) {
+      final options = RequestOptions(path: '/api/books/$bookId');
+      throw DioException(
+        requestOptions: options,
+        type: DioExceptionType.badResponse,
+        response: Response(
+          requestOptions: options,
+          statusCode: 404,
+          data: {'error': 'Book not found'},
+        ),
+      );
+    }
+    return book;
   }
 
   @override

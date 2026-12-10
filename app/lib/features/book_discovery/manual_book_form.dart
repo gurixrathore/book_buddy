@@ -115,7 +115,7 @@ class _ManualBookFormState extends ConsumerState<ManualBookForm> {
       if (!mounted) return;
       setState(() {
         _submitting = false;
-        _error = 'Could not save book: $e';
+        _error = 'Could not save book: ${describeApiError(e)}';
       });
     }
   }

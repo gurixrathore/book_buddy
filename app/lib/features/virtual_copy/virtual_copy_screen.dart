@@ -1,9 +1,10 @@
 import 'package:book_buddy_shared/book_buddy_shared.dart';
 import 'package:flutter/material.dart';
 import 'package:flutter_riverpod/flutter_riverpod.dart';
-import 'package:go_router/go_router.dart';
 
+import '../../app/book_pages.dart';
 import '../../core/api_client.dart';
+import '../../core/widgets/error_state.dart';
 import 'link_virtual_copy_sheet.dart';
 
 /// Shows the linked virtual copy: where the current bookmark lands in the
@@ -89,7 +90,7 @@ class _VirtualCopyScreenState extends ConsumerState<VirtualCopyScreen> {
       _refreshAll();
       ref.invalidate(bookshelfListProvider);
       if (!mounted) return;
-      if (context.canPop()) context.pop();
+      Navigator.of(context).maybePop();
     });
   }
 
@@ -123,14 +124,10 @@ class _VirtualCopyScreenState extends ConsumerState<VirtualCopyScreen> {
       ),
       body: async.when(
         loading: () => const Center(child: CircularProgressIndicator()),
-        error: (e, _) => Center(
-          child: Padding(
-            padding: const EdgeInsets.all(24),
-            child: Text(
-              'Could not load the virtual copy: ${describeApiError(e)}',
-              textAlign: TextAlign.center,
-            ),
-          ),
+        error: (e, _) => ErrorState(
+          title: 'Couldn’t load the virtual copy',
+          error: e,
+          onRetry: () => ref.invalidate(virtualCopyProvider(widget.bookId)),
         ),
         data: (overview) {
           if (overview == null) {
@@ -194,8 +191,7 @@ class _VirtualCopyScreenState extends ConsumerState<VirtualCopyScreen> {
                       _ChapterTile(
                         chapter: ch,
                         cutoff: overview.currentAlignment?.resolvedCharOffset,
-                        onTap: () => context.push(
-                          '/books/${widget.bookId}/chapters/${ch.chapterIndex}',
+                        onTap: () => openBookPage(context, '/books/${widget.bookId}/chapters/${ch.chapterIndex}',
                         ),
                       ),
                   ],

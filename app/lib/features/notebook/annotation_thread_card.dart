@@ -1,11 +1,12 @@
 import 'package:book_buddy_shared/book_buddy_shared.dart';
 import 'package:flutter/material.dart';
 import 'package:flutter_riverpod/flutter_riverpod.dart';
-import 'package:go_router/go_router.dart';
 import 'package:url_launcher/url_launcher.dart';
 
 import '../../core/widgets/markdown_lite.dart';
+import '../../app/book_pages.dart';
 import '../../core/api_client.dart';
+import '../../core/selected_book.dart';
 import 'annotation_composer_sheet.dart';
 import 'annotation_style.dart';
 import 'reference_composer_sheet.dart';
@@ -186,8 +187,7 @@ class _AnnotationBody extends ConsumerWidget {
                   if (a.highlightedText != null)
                     InkWell(
                       onTap: canOpenInText
-                          ? () => context.push(
-                              '/books/$bookId/chapters/${a.chapterIndex}',
+                          ? () => openBookPage(context, '/books/$bookId/chapters/${a.chapterIndex}',
                             )
                           : null,
                       child: Container(
@@ -338,7 +338,7 @@ class _ReferenceTileState extends ConsumerState<ReferenceTile> {
     switch (link.refType) {
       case ReferenceType.shelfBook:
         if (link.targetBookId != null) {
-          context.push('/books/${link.targetBookId}/notebook');
+          openBookPage(context, '/books/${link.targetBookId}/notebook');
         }
       case ReferenceType.externalSource:
         final uri = link.externalUrl == null ? null : Uri.tryParse(link.externalUrl!);
@@ -370,7 +370,7 @@ class _ReferenceTileState extends ConsumerState<ReferenceTile> {
           ),
           action: SnackBarAction(
             label: 'Open',
-            onPressed: () => context.push('/books/${result.book.id}'),
+            onPressed: () => openBookOnShelf(context, ref, result.book.id),
           ),
         ),
       );
