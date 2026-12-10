@@ -1,0 +1,337 @@
+enum VirtualCopySourceType {
+  localUpload('local_upload'),
+  url('url'),
+  gutenberg('gutenberg');
+
+  const VirtualCopySourceType(this.wireValue);
+  final String wireValue;
+
+  static VirtualCopySourceType fromWire(String? value) {
+    return VirtualCopySourceType.values.firstWhere(
+      (e) => e.wireValue == value,
+      orElse: () => VirtualCopySourceType.url,
+    );
+  }
+}
+
+enum VirtualCopyFormat {
+  epub('epub'),
+  pdf('pdf'),
+  txt('txt'),
+  html('html');
+
+  const VirtualCopyFormat(this.wireValue);
+  final String wireValue;
+
+  static VirtualCopyFormat fromWire(String? value) {
+    return VirtualCopyFormat.values.firstWhere(
+      (e) => e.wireValue == value,
+      orElse: () => VirtualCopyFormat.txt,
+    );
+  }
+}
+
+class VirtualCopy {
+  const VirtualCopy({
+    required this.id,
+    required this.userId,
+    required this.bookId,
+    required this.sourceType,
+    required this.format,
+    required this.parseStatus,
+    required this.createdAt,
+    required this.updatedAt,
+    this.originUri,
+    this.storedFilePath,
+    this.totalCharLength,
+    this.totalWords,
+    this.pdfPageOffset = 0,
+  });
+
+  final String id;
+  final String userId;
+  final String bookId;
+  final VirtualCopySourceType sourceType;
+  final VirtualCopyFormat format;
+  final String? originUri;
+  final String? storedFilePath;
+  final int? totalCharLength;
+  final int? totalWords;
+  final int pdfPageOffset;
+  final String parseStatus;
+  final DateTime createdAt;
+  final DateTime updatedAt;
+
+  factory VirtualCopy.fromJson(Map<String, dynamic> json) {
+    return VirtualCopy(
+      id: json['id'] as String,
+      userId: json['userId'] as String,
+      bookId: json['bookId'] as String,
+      sourceType: VirtualCopySourceType.fromWire(
+        json['sourceType'] as String?,
+      ),
+      format: VirtualCopyFormat.fromWire(json['format'] as String?),
+      originUri: json['originUri'] as String?,
+      storedFilePath: json['storedFilePath'] as String?,
+      totalCharLength: json['totalCharLength'] as int?,
+      totalWords: json['totalWords'] as int?,
+      pdfPageOffset: json['pdfPageOffset'] as int? ?? 0,
+      parseStatus: json['parseStatus'] as String? ?? 'pending',
+      createdAt: DateTime.parse(json['createdAt'] as String),
+      updatedAt: DateTime.parse(json['updatedAt'] as String),
+    );
+  }
+
+  Map<String, dynamic> toJson() => {
+    'id': id,
+    'userId': userId,
+    'bookId': bookId,
+    'sourceType': sourceType.wireValue,
+    'format': format.wireValue,
+    'originUri': originUri,
+    'storedFilePath': storedFilePath,
+    'totalCharLength': totalCharLength,
+    'totalWords': totalWords,
+    'pdfPageOffset': pdfPageOffset,
+    'parseStatus': parseStatus,
+    'createdAt': createdAt.toUtc().toIso8601String(),
+    'updatedAt': updatedAt.toUtc().toIso8601String(),
+  };
+}
+
+class VirtualChapter {
+  const VirtualChapter({
+    required this.id,
+    required this.userId,
+    required this.virtualCopyId,
+    required this.chapterIndex,
+    required this.title,
+    required this.startCharOffset,
+    required this.endCharOffset,
+    required this.wordCount,
+    this.startPdfPage,
+    this.endPdfPage,
+    this.extractedText,
+    this.cachedFullSummary,
+  });
+
+  final String id;
+  final String userId;
+  final String virtualCopyId;
+  final int chapterIndex;
+  final String title;
+  final int startCharOffset;
+  final int endCharOffset;
+  final int wordCount;
+  final int? startPdfPage;
+  final int? endPdfPage;
+  final String? extractedText;
+  final String? cachedFullSummary;
+
+  factory VirtualChapter.fromJson(Map<String, dynamic> json) {
+    return VirtualChapter(
+      id: json['id'] as String,
+      userId: json['userId'] as String,
+      virtualCopyId: json['virtualCopyId'] as String,
+      chapterIndex: json['chapterIndex'] as int,
+      title: json['title'] as String,
+      startCharOffset: json['startCharOffset'] as int,
+      endCharOffset: json['endCharOffset'] as int,
+      wordCount: json['wordCount'] as int,
+      startPdfPage: json['startPdfPage'] as int?,
+      endPdfPage: json['endPdfPage'] as int?,
+      extractedText: json['extractedText'] as String?,
+      cachedFullSummary: json['cachedFullSummary'] as String?,
+    );
+  }
+
+  Map<String, dynamic> toJson() => {
+    'id': id,
+    'userId': userId,
+    'virtualCopyId': virtualCopyId,
+    'chapterIndex': chapterIndex,
+    'title': title,
+    'startCharOffset': startCharOffset,
+    'endCharOffset': endCharOffset,
+    'wordCount': wordCount,
+    'startPdfPage': startPdfPage,
+    'endPdfPage': endPdfPage,
+    'extractedText': extractedText,
+    'cachedFullSummary': cachedFullSummary,
+  };
+}
+
+class FreeEbookCandidate {
+  const FreeEbookCandidate({
+    required this.gutenbergId,
+    required this.title,
+    this.authors = const [],
+    this.epubUrl,
+    this.txtUrl,
+    this.htmlUrl,
+    this.downloadCount = 0,
+  });
+
+  final int gutenbergId;
+  final String title;
+  final List<String> authors;
+  final String? epubUrl;
+  final String? txtUrl;
+  final String? htmlUrl;
+  final int downloadCount;
+
+  String? get preferredDownloadUrl => epubUrl ?? txtUrl ?? htmlUrl;
+  VirtualCopyFormat get preferredFormat {
+    if (epubUrl != null) return VirtualCopyFormat.epub;
+    if (txtUrl != null) return VirtualCopyFormat.txt;
+    return VirtualCopyFormat.html;
+  }
+
+  factory FreeEbookCandidate.fromJson(Map<String, dynamic> json) {
+    return FreeEbookCandidate(
+      gutenbergId: json['gutenbergId'] as int,
+      title: json['title'] as String,
+      authors: (json['authors'] as List<dynamic>? ?? const [])
+          .map((e) => e.toString())
+          .toList(),
+      epubUrl: json['epubUrl'] as String?,
+      txtUrl: json['txtUrl'] as String?,
+      htmlUrl: json['htmlUrl'] as String?,
+      downloadCount: json['downloadCount'] as int? ?? 0,
+    );
+  }
+
+  Map<String, dynamic> toJson() => {
+    'gutenbergId': gutenbergId,
+    'title': title,
+    'authors': authors,
+    'epubUrl': epubUrl,
+    'txtUrl': txtUrl,
+    'htmlUrl': htmlUrl,
+    'downloadCount': downloadCount,
+  };
+}
+
+class BookmarkAlignmentPreview {
+  const BookmarkAlignmentPreview({
+    required this.resolvedCharOffset,
+    required this.totalCharLength,
+    required this.resolutionMethod,
+    this.chapterIndex,
+    this.chapterTitle,
+    this.endingPreviewSnippet,
+  });
+
+  final int resolvedCharOffset;
+  final int totalCharLength;
+  final String resolutionMethod;
+  final int? chapterIndex;
+  final String? chapterTitle;
+
+  /// Spoiler-safe trailing ~15 words immediately preceding [resolvedCharOffset].
+  final String? endingPreviewSnippet;
+
+  double get virtualProgressFraction => totalCharLength > 0
+      ? (resolvedCharOffset / totalCharLength).clamp(0.0, 1.0)
+      : 0.0;
+
+  factory BookmarkAlignmentPreview.fromJson(Map<String, dynamic> json) {
+    return BookmarkAlignmentPreview(
+      resolvedCharOffset: json['resolvedCharOffset'] as int,
+      totalCharLength: json['totalCharLength'] as int,
+      resolutionMethod: json['resolutionMethod'] as String? ?? 'proportional',
+      chapterIndex: json['chapterIndex'] as int?,
+      chapterTitle: json['chapterTitle'] as String?,
+      endingPreviewSnippet: json['endingPreviewSnippet'] as String?,
+    );
+  }
+
+  Map<String, dynamic> toJson() => {
+    'resolvedCharOffset': resolvedCharOffset,
+    'totalCharLength': totalCharLength,
+    'resolutionMethod': resolutionMethod,
+    'chapterIndex': chapterIndex,
+    'chapterTitle': chapterTitle,
+    'endingPreviewSnippet': endingPreviewSnippet,
+  };
+}
+
+class VirtualCopyOverview {
+  const VirtualCopyOverview({
+    required this.virtualCopy,
+    required this.chapters,
+    this.currentAlignment,
+  });
+
+  final VirtualCopy virtualCopy;
+  final List<VirtualChapter> chapters;
+  final BookmarkAlignmentPreview? currentAlignment;
+
+  factory VirtualCopyOverview.fromJson(Map<String, dynamic> json) {
+    return VirtualCopyOverview(
+      virtualCopy: VirtualCopy.fromJson(
+        json['virtualCopy'] as Map<String, dynamic>,
+      ),
+      chapters: (json['chapters'] as List<dynamic>? ?? const [])
+          .map((e) => VirtualChapter.fromJson(e as Map<String, dynamic>))
+          .toList(),
+      currentAlignment: json['currentAlignment'] != null
+          ? BookmarkAlignmentPreview.fromJson(
+              json['currentAlignment'] as Map<String, dynamic>,
+            )
+          : null,
+    );
+  }
+
+  Map<String, dynamic> toJson() => {
+    'virtualCopy': virtualCopy.toJson(),
+    'chapters': chapters.map((c) => c.toJson()).toList(),
+    'currentAlignment': currentAlignment?.toJson(),
+  };
+}
+
+class ChapterContentSlice {
+  const ChapterContentSlice({
+    required this.chapterIndex,
+    required this.title,
+    required this.visibleText,
+    required this.isTruncatedAtBookmark,
+    required this.isLockedBeyondBookmark,
+    required this.startCharOffset,
+    required this.visibleEndCharOffset,
+    required this.fullEndCharOffset,
+  });
+
+  final int chapterIndex;
+  final String title;
+  final String visibleText;
+  final bool isTruncatedAtBookmark;
+  final bool isLockedBeyondBookmark;
+  final int startCharOffset;
+  final int visibleEndCharOffset;
+  final int fullEndCharOffset;
+
+  factory ChapterContentSlice.fromJson(Map<String, dynamic> json) {
+    return ChapterContentSlice(
+      chapterIndex: json['chapterIndex'] as int,
+      title: json['title'] as String,
+      visibleText: json['visibleText'] as String? ?? '',
+      isTruncatedAtBookmark: json['isTruncatedAtBookmark'] as bool? ?? false,
+      isLockedBeyondBookmark: json['isLockedBeyondBookmark'] as bool? ?? false,
+      startCharOffset: json['startCharOffset'] as int,
+      visibleEndCharOffset: json['visibleEndCharOffset'] as int,
+      fullEndCharOffset: json['fullEndCharOffset'] as int,
+    );
+  }
+
+  Map<String, dynamic> toJson() => {
+    'chapterIndex': chapterIndex,
+    'title': title,
+    'visibleText': visibleText,
+    'isTruncatedAtBookmark': isTruncatedAtBookmark,
+    'isLockedBeyondBookmark': isLockedBeyondBookmark,
+    'startCharOffset': startCharOffset,
+    'visibleEndCharOffset': visibleEndCharOffset,
+    'fullEndCharOffset': fullEndCharOffset,
+  };
+}

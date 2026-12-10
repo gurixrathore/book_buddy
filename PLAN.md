@@ -1,0 +1,166 @@
+# Book Buddy — Implementation Plan (`PLAN.md`)
+
+## 1. Proposed Tech Stack & Packages
+
+| Layer | Choice | Rationale |
+|---|---|---|
+| **Client Framework** | Flutter 3.41+ / Dart 3.11+ | Targets Android, iOS, and macOS from a single codebase |
+| **Database** | **PostgreSQL 17 (`pgvector/pgvector:pg17`)** via Docker Compose | Full relational integrity, `JSONB`, full-text `tsvector` search now, and `pgvector` pre-installed for future semantic bookshelf search |
+| **Thin Backend API** | Dart 3.11 (`shelf`, `shelf_router`, `postgres` v3) | Pure-Dart REST server in the same repo; shares DTOs with Flutter, keeps DB & AI credentials off mobile clients, centralizes ebook parsing |
+| **Shared Models** | Pure-Dart `packages/shared` workspace package | Single source of truth for DTOs, ISBN utilities, and fuzzy text alignment across `server/` and Flutter `app/` |
+| **State Management & DI** | `flutter_riverpod` | Testable async state, clean API client & repository overrides |
+| **Navigation** | `go_router` | Declarative routing across Mobile & macOS Desktop |
+| **HTTP & Caching** | `dio` + `cached_network_image` / local prefs (`shared_preferences`) | Talks to thin Dart API; stores server base URL setting & caches covers smoothly |
+| **Barcode Scanning** | `mobile_scanner` | Native camera barcode scanning on Android, iOS, and macOS (with manual ISBN entry fallback) |
+| **File Picking** | `file_picker` | Cross-platform selection of local `.epub`, `.pdf`, `.txt`, `.html` files to upload/link |
+| **Ebook Parsing (Server)** | `archive` + `xml` (EPUB), `html` (HTML/TXT), PDF text extractor (`pdftotext` / pure-Dart PDF stream parser) | Server-side text & TOC extraction into unified `virtual_chapters` rows in Postgres |
+| **Markdown & Links** | `flutter_markdown_plus` (or `flutter_markdown`) + `url_launcher` | Renders structured summaries & Markdown notes; opens external reference links safely |
+
+---
+
+## 2. Monorepo Directory Structure
+
+```text
+book_buddy/
+├── SPEC.md
+├── PLAN.md
+├── docker-compose.yml            # PostgreSQL 17 with pgvector (pgvector/pgvector:pg17)
+├── packages/
+│   └── shared/                   # Pure-Dart shared models/DTOs, ISBN utils, fuzzy snippet matcher
+├── server/                       # Thin Dart REST API (shelf + postgres)
+│   ├── bin/server.dart           # HTTP entrypoint & middleware
+│   ├── migrations/               # Numbered SQL migrations (001_init.sql enabling pgcrypto & vector)
+│   ├── lib/
+│   │   ├── config/               # Env config (DATABASE_URL, GEMINI_API_KEY, storage paths)
+│   │   ├── auth/                 # TenantContext, AuthMiddleware interface, LocalOwnerAuthMiddleware (JWT-swappable)
+│   │   ├── db/                   # Postgres connection pool, migration runner, user_id-scoped SQL repositories
+│   │   ├── services/
+│   │   │   ├── discovery/        # Google Books, Open Library, and Gutendex clients
+│   │   │   ├── parsers/          # EPUB, PDF, TXT, and HTML parsers -> virtual_chapters
+│   │   │   ├── alignment/        # BookmarkPositionResolver & SpoilerSafeContextBuilder
+│   │   │   └── ai/               # Pluggable AiProvider interface + GeminiAiProvider
+│   │   └── routes/               # REST handlers (books, bookmarks, virtual-copy, annotations, summaries, trivia)
+│   └── test/                     # API, parser, spoiler-slicer, and Postgres integration tests
+└── app/                          # Flutter application (Android, iOS, macOS)
+    ├── lib/
+    │   ├── main.dart
+    │   ├── app/                  # MaterialApp.router, GoRouter, adaptive editorial bookish theme
+    │   ├── core/                 # ApiClient (Dio), server connection settings, error handling
+    │   └── features/
+    │       ├── bookshelf/        # Cover grid, shelves/filters, global Notebook search entry
+    │       ├── book_discovery/   # Search (Google Books + Open Library), ISBN scanner, manual add/edit
+    │       ├── reading_hub/      # Resume banner ("Page X"), bookmark history, Put-Back-on-Shelf sheet
+    │       ├── virtual_copy/     # Link modal (Gutendex suggestions, URL, local file upload), chapter preview & calibration
+    │       ├── annotations/      # Chapter text highlighter, physical quote capture, layered notes, tags, cross-book & external reference links + backlinks
+    │       ├── ai_companion/
+    │       │   ├── summaries/    # Chapter, Up-to-Bookmark rollup, and Session Delta summary views
+    │       │   └── trivia/       # Pre-Shelf (Cool-Down) & Pre-Resume (Warm-Up) quiz UI + retention history
+    │       └── settings/         # Server URL config, AI provider/model selector, API key config
+    └── test/                     # Widget & repository/client unit tests
+```
+
+---
+
+## 3. Phased Delivery Milestones
+
+Each milestone produces a runnable, testable increment across Postgres, the thin Dart API, and the Flutter app.
+
+### Milestone 1 — Postgres (`pgvector`), Thin Dart API & Flutter Foundation ✅
+**Goal:** Bring up Dockerized PostgreSQL with `pgvector`, the thin Dart REST backend with SQL migrations, shared DTOs, and the adaptive Flutter shell for Android, iOS, and macOS.
+- [x] Create `docker-compose.yml` running `pgvector/pgvector:pg17` with a persistent volume and healthcheck.
+- [x] Create `packages/shared` pure-Dart package with core DTOs (`Book`, `Bookmark`, `VirtualCopy`, `VirtualChapter`, `Annotation`, `ReferenceLink`, `Summary`, `TriviaSession`).
+- [x] Scaffold `server/` (`shelf`, `shelf_router`, `postgres`) with:
+  - Automatic startup SQL migration runner (`001_initial_schema.sql` enabling `pgcrypto` + `vector`, creating `users`, `user_settings`, `ai_usage_events`, and all `user_id`-scoped core tables/indexes, and seeding the default local owner user).
+  - `TenantContext` & `LocalOwnerAuthMiddleware` so every repository method, file storage path (`storage/users/<user_id>/...`), and API handler operates strictly within a tenant boundary from day one (zero-login personal UX now, drop-in JWT + RLS multi-tenancy later).
+  - `GET /health` endpoint.
+- [x] Scaffold `app/` (`flutter create --platforms=android,ios,macos app`) and configure platform permissions:
+  - Camera permission (`NSCameraUsageDescription` on iOS/macOS, `CAMERA` on Android) for ISBN scanning.
+  - Network & User-Selected File Read entitlements (`com.apple.security.network.client`, `com.apple.security.files.user-selected.read-only`) in macOS entitlements, plus local HTTP cleartext allowance for dev API (`localhost` / `10.0.2.2` / LAN).
+- [x] Set up `go_router`, Riverpod, `ApiClient`, and a warm, distraction-free bookish theme (responsive grid for mobile vs macOS desktop).
+- **Verification:** `docker compose up -d`, run server migration & integration tests verifying Postgres CRUD and strict multi-tenant `user_id` isolation (confirming User A cannot read/link User B's books or bookmarks), and run `flutter test` on the app shell.
+
+### Milestone 2 — Book Discovery (Search + ISBN Scanner) & Visual Bookshelf ✅
+**Goal:** Add books by name or barcode scan and browse them on a cover-first bookshelf backed by Postgres.
+- [x] Implement server discovery endpoints (`/api/discovery/search`, `/api/discovery/isbn/:isbn`) combining **Google Books API** with **Open Library** fallback for missing covers or page counts, plus `/api/books` CRUD and cover image caching/serving.
+- [x] Build **Add Book Flow** in Flutter:
+  - Search tab (title/author/ISBN query, edition results list, quick editable total page count before saving).
+  - Scan ISBN tab (`mobile_scanner` camera overlay + manual ISBN keyboard input fallback on desktop/simulators).
+  - Manual book entry/edit form.
+- [x] Build **Bookshelf Screen**:
+  - Adaptive cover grid showing book cover art, progress ribbon (`p. X / Y` or `%`), medium badge, and virtual-copy badge.
+  - Filter chips (*Reading*, *On Shelf*, *Finished*) and search bar.
+- **Verification:** Server unit/integration tests for Google Books + Open Library mapping, ISBN-10/ISBN-13 normalization, and `/api/books` persistence; Flutter widget tests for Bookshelf rendering and Add Book flow.
+
+### Milestone 3 — Reading Hub & Bookmark Lifecycle (Resume & Shelve) ✅
+**Goal:** Tap a book cover to see where you left off, and save progress with bookmarks before putting the book back on the shelf.
+- [x] Implement `/api/books/:id/bookmarks` endpoints maintaining full session history in Postgres while atomically flipping `is_current = true` to the latest bookmark.
+- [x] Build **Reading Hub Screen** (opened on cover tap):
+  - Prominent **"Resume from Page X"** hero card (with `%` progress bar, last-read relative timestamp, chapter label, and last bookmark note).
+  - Expandable **Bookmark History Timeline** (showing reading progression across sessions).
+  - Editable book details (total pages, medium, reading status).
+- [x] Build **"Put Back on Shelf" (Save Bookmark) Sheet**:
+  - Fast page number stepper/input + quick `+5` / `+10` / `+25` page chips + *"Mark Finished"* toggle.
+  - Optional bookmark note / favorite quote field.
+  - Hook point for Virtual Position confirmation & Pre-Shelf Cool-Down Trivia prompt.
+- **Verification:** End-to-end API + widget test: add book -> tap cover -> save bookmark at page 68 -> return to shelf -> tap cover again -> verify *"You last left off on Page 68"* banner.
+
+### Milestone 4 — Virtual Copy Linking, Parsing & Spoiler-Safe Alignment ✅
+**Goal:** Attach local or online freely available ebooks (`.epub`, `.pdf`, `.txt`, `.html`), parse chapters into Postgres, and accurately map physical/ebook bookmarks to virtual character offsets.
+- [x] Implement **Free Ebook Discovery** (`GET /api/books/:id/free-ebooks` via **Gutendex API**) to auto-suggest downloadable Project Gutenberg EPUB/TXT editions matching the book's title & author.
+- [x] Implement **Virtual Copy Ingestion Endpoints** (`POST /api/books/:id/virtual-copy/url` and `/virtual-copy/upload`):
+  - Online URL fetcher and multipart local file upload (`.epub`, `.pdf`, `.txt`, `.html`).
+- [x] Implement **Server Format Parsers -> `virtual_chapters` in Postgres**:
+  - `EpubParser`: unzip via `archive`, parse `container.xml` -> `.opf` manifest/spine + TOC (`.ncx` / nav XHTML), extract clean chapter text & offsets.
+  - `TxtHtmlParser`: strip Gutenberg boilerplate, split chapters by HTML headings or chapter regex heuristics, index offsets.
+  - `PdfParser`: extract per-page text + outline headings; support optional front-matter **Page Offset Calibration** (`PDF Page = Book Page + offset`).
+- [x] Implement **`BookmarkPositionResolver` (Spoiler-Safe Slicer)**:
+  - Tier 1: Fuzzy `anchorSnippet` search near expected book progress.
+  - Tier 2: Calibrated PDF page or user-selected chapter from TOC.
+  - Tier 3: Proportional `page / totalPages` fallback with an optional *"Peek last line"* boundary nudger in the UI so the reader never accidentally includes unread text.
+- [x] Flutter: *Link a Virtual Copy* sheet (Gutenberg suggestions, URL, local file via `file_picker`), Virtual Copy screen (bookmark alignment preview with *Earlier/Later* paragraph nudge, PDF calibration, chapter list with read/current/locked states), and spoiler-safe Chapter Reader with explicit *Read ahead* opt-in.
+- *Implementation note:* uploads are sent as raw bytes (`POST .../virtual-copy/upload?fileName=`) rather than multipart; unreadable/corrupt files return `422`.
+- **Verification:** Unit & Postgres integration tests with fixture `.epub`, `.txt`, `.html`, and `.pdf` samples verifying chapter extraction, fuzzy snippet matching, and strict substring truncation at `resolved_char_offset`.
+
+### Milestone 5 — Annotations, Line Highlights, Manual Notes & Reference Links
+**Goal:** Enable highlighting specific lines, layering additional annotations and standalone manual notes, and connecting passages to other books and external sources.
+- [ ] Implement Postgres endpoints for `annotations` (with GIN-indexed `tags` and `tsvector` full-text search) and `reference_links` (including bi-directional backlinks query and 1-tap external-cited-book promotion to `books`).
+- [ ] Build **Virtual Chapter Text Highlighter** in Flutter:
+  - Lightweight, spoiler-guarded chapter text reader (fetches chapters up to `currentBookmark` by default, with an explicit toggle to read ahead).
+  - Text selection toolbar to highlight specific lines with color swatches (*Amber*, *Sage*, *Sky*, *Rose*) and attach an immediate margin note.
+- [ ] Build **Physical Quote & Manual Note Composer**:
+  - Capture a line highlight from a physical book (`highlightedText` + `pageNumber` + optional `chapterLabel`) or a standalone Markdown manual note.
+  - Server auto-anchors physical quotes to exact `virtual_chapters` character spans via fuzzy snippet matching whenever a virtual copy is present (and batch-anchors existing quotes when a virtual copy is linked later).
+  - Support **layered follow-up annotations** (`parentAnnotationId`) and custom `#tags`.
+- [ ] Build **Reference Links & Bi-Directional Backlinks UI**:
+  - Attach Shelf Book Cross-References (down to target page or target annotation), External Book Citations (with 1-tap *"Add to Bookshelf"* upgrade), and External Source URLs (`url_launcher`) with relationship badges (*Cites*, *Supports*, *Contrasts*, *Background*, *Related*).
+  - Render **Backlinks** inside each book's Notebook tab, plus global cross-shelf annotation search from the Bookshelf.
+- **Verification:** Postgres integration & Flutter widget tests covering highlight creation, auto-anchoring physical quotes to virtual offsets, threaded follow-up notes, bi-directional backlinks, `tsvector` search, and promoting an external cited book onto the Bookshelf.
+
+### Milestone 6 — Pluggable AI Engine & Spoiler-Safe Summaries
+**Goal:** Deliver chapter summaries and "all chapters up to bookmark" summaries powered by the pluggable `AiProvider` (starting with Gemini).
+- [ ] Implement `AiProvider` interface and `GeminiAiProvider` on `server/` (persisting per-user preferences in `user_settings` and token usage in `ai_usage_events` for future subscription metering), plus `/api/settings/ai` and the Flutter **Settings Screen** (configure server URL, select AI provider, enter/update Gemini API key, choose model `gemini-3.7-flash` / `gemini-3.5-flash-lite` / `gemini-3.1-pro-preview`, and test connection).
+- [ ] Implement **`SpoilerSafeContextBuilder`**:
+  - Hard-slices `virtual_chapters` text *and* reader annotations/highlights in Postgres/Dart at `bookmark.resolved_char_offset` / `bookmark.page_number` (asserted in code & unit-tested so content past `resolved_char_offset` can never enter an AI prompt).
+- [ ] Implement **Summary Endpoints & Flutter UI**:
+  - *Current Chapter Summary* (up to bookmark if mid-chapter).
+  - *All Chapters Up to Bookmark*: incrementally caches completed chapter summaries in `virtual_chapters.cached_full_summary`, summarizes any partial final chapter up to the bookmark, and generates a cohesive *"Story / Key Ideas So Far"* rollup (incorporating the reader's own spoiler-safe highlights/notes).
+  - *Last Session Recap* (delta between previous and current bookmark).
+- **Verification:** Unit tests proving zero text/annotation leakage past `resolved_char_offset`, mock `AiProvider` tests for hierarchical chapter summary caching in Postgres, and UI tests for summary tabs.
+
+### Milestone 7 — Retention Trivia (Pre-Shelf Cool-Down & Pre-Resume Warm-Up)
+**Goal:** Reinforce retention before shelving a book and assess recall before resuming it.
+- [ ] Implement **`TriviaGeneratorService` & Endpoints**:
+  - **Pre-Shelf ("Cool-Down") Mode:** Slices text between `previousBookmark.resolved_char_offset` and `newBookmark.resolved_char_offset` (giving extra weight to passages highlighted/annotated during that session) to generate 3–5 comprehension/retention questions on what was just read.
+  - **Pre-Resume ("Warm-Up") Mode:** Uses cached chapter summaries, reader highlights/notes, and sampled passages strictly up to `currentBookmark.resolved_char_offset` (weighting previously missed chapters if any) to generate 3–5 retention assessment questions.
+  - Enforces strict JSON output schema via Gemini `responseSchema` and persists sessions/answers in Postgres (`trivia_sessions`, `trivia_questions`).
+- [ ] Build **Interactive Trivia Sheet / Screen**:
+  - Card-based multiple-choice quiz flow with instant answer reveal, book-grounded explanation, and chapter citation.
+  - End-of-quiz **Retention Score Card** (`e.g., 4/5 Retained!`).
+- [ ] Wire seamlessly into the **Reading Hub** (*"Warm-Up Trivia before resuming"*) and **Put Back on Shelf** (*"Quick Cool-Down Trivia"* prompt after saving bookmark, with frictionless skip), plus **Retention Insights** history on the Reading Hub.
+- **Verification:** Unit tests for structured trivia JSON parsing, delta-slice vs cumulative-slice prompt building, and widget tests for completing a quiz and viewing retention scores.
+
+### Milestone 8 — Polish, Offline/Error Resilience & End-to-End Verification
+**Goal:** Smooth desktop/mobile ergonomics, edge-case handling, and full test pass.
+- [ ] Empty states, loading skeletons, clear server-connection / no-API-key banners, and helpful error recovery (e.g., scanned ISBN not found -> prefill manual form with ISBN).
+- [ ] Responsive split-pane polish on **macOS**, and camera permission / lifecycle polish on **iOS & Android**.
+- [ ] Run `dart analyze` & `dart test` across `packages/shared` and `server/`, `flutter analyze` & `flutter test` on `app/`, and verify live run against Dockerized PostgreSQL.

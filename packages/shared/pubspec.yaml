@@ -1,0 +1,11 @@
+name: book_buddy_shared
+description: Shared pure-Dart domain models, DTOs, and text/ISBN utilities for Book Buddy.
+version: 0.1.0
+publish_to: none
+
+environment:
+  sdk: ^3.11.0
+
+dev_dependencies:
+  lints: ^6.0.0
+  test: ^1.25.0

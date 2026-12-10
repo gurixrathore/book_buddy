@@ -1,0 +1,14 @@
+# Environment & local tenant storage
+.env
+server/storage/
+storage/
+
+# Dart / Flutter tooling
+.dart_tool/
+.packages
+build/
+pubspec.lock
+coverage/
+
+# macOS / OS files
+.DS_Store

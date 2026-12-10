@@ -1,0 +1,24 @@
+{
+    "version": "2.0.0",
+    "tasks": [
+        {
+            // Lets the phone reach the Mac's API at http://127.0.0.1:18085.
+            // Needs re-running whenever the phone reconnects over USB.
+            "label": "adb reverse 18085",
+            "type": "shell",
+            "command": "${env:HOME}/Library/Android/sdk/platform-tools/adb -s 66300DLKY003G5 reverse tcp:18085 tcp:18085",
+            "presentation": { "reveal": "silent" },
+            "problemMatcher": []
+        },
+        {
+            // Build a release APK and install it on the Pixel without
+            // attaching a debugger.
+            "label": "Install release APK on Pixel",
+            "type": "shell",
+            "dependsOn": "adb reverse 18085",
+            "options": { "cwd": "${workspaceFolder}/app" },
+            "command": "flutter build apk --release && flutter install -d 66300DLKY003G5 --release && ${env:HOME}/Library/Android/sdk/platform-tools/adb -s 66300DLKY003G5 shell monkey -p com.bookbuddy.book_buddy_app -c android.intent.category.LAUNCHER 1",
+            "problemMatcher": []
+        }
+    ]
+}

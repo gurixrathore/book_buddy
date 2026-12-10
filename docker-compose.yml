@@ -1,0 +1,21 @@
+services:
+  postgres:
+    image: pgvector/pgvector:pg17
+    container_name: book_buddy_db
+    restart: unless-stopped
+    environment:
+      POSTGRES_USER: ${POSTGRES_USER:-book_buddy}
+      POSTGRES_PASSWORD: ${POSTGRES_PASSWORD:-book_buddy_dev}
+      POSTGRES_DB: ${POSTGRES_DB:-book_buddy}
+    ports:
+      - "127.0.0.1:${BOOK_BUDDY_DB_PORT:-5435}:5432"
+    volumes:
+      - book_buddy_pgdata:/var/lib/postgresql/data
+    healthcheck:
+      test: ["CMD-SHELL", "pg_isready -U ${POSTGRES_USER:-book_buddy} -d ${POSTGRES_DB:-book_buddy}"]
+      interval: 5s
+      timeout: 5s
+      retries: 10
+
+volumes:
+  book_buddy_pgdata:

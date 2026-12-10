@@ -1,0 +1,23 @@
+name: book_buddy_server
+description: Multi-tenant-ready thin Dart REST API for Book Buddy backed by PostgreSQL + pgvector.
+version: 0.1.0
+publish_to: none
+
+environment:
+  sdk: ^3.11.0
+
+dependencies:
+  archive: ^4.0.0
+  book_buddy_shared:
+    path: ../packages/shared
+  html: ^0.15.4
+  http: ^1.2.2
+  path: ^1.9.0
+  postgres: ^3.5.0
+  shelf: ^1.4.2
+  shelf_router: ^1.1.4
+  xml: ^6.5.0
+
+dev_dependencies:
+  lints: ^6.0.0
+  test: ^1.25.0

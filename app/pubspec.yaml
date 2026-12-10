@@ -1,0 +1,29 @@
+name: book_buddy_app
+description: "Book Buddy — cross-platform reading companion for physical books & ebooks."
+publish_to: 'none'
+version: 0.1.0+1
+
+environment:
+  sdk: ^3.11.1
+
+dependencies:
+  flutter:
+    sdk: flutter
+  book_buddy_shared:
+    path: ../packages/shared
+  cupertino_icons: ^1.0.8
+  dio: ^5.7.0
+  flutter_riverpod: ^2.6.1
+  go_router: ^14.8.0
+  mobile_scanner: ^6.0.0
+  shared_preferences: ^2.5.0
+  url_launcher: ^6.3.1
+  file_picker: ^13.6.1
+
+dev_dependencies:
+  flutter_test:
+    sdk: flutter
+  flutter_lints: ^6.0.0
+
+flutter:
+  uses-material-design: true

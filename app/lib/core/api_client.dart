@@ -1,0 +1,454 @@
+import 'package:book_buddy_shared/book_buddy_shared.dart';
+import 'package:dio/dio.dart';
+import 'package:flutter_riverpod/flutter_riverpod.dart';
+
+class ServerHealthStatus {
+  const ServerHealthStatus({
+    required this.isOnline,
+    required this.pgvectorEnabled,
+    this.errorMessage,
+  });
+
+  final bool isOnline;
+  final bool pgvectorEnabled;
+  final String? errorMessage;
+}
+
+class IsbnLookupResponse {
+  const IsbnLookupResponse({
+    required this.isbn,
+    this.result,
+    this.existingShelfBook,
+  });
+
+  final String isbn;
+  final DiscoveredBook? result;
+  final Book? existingShelfBook;
+}
+
+enum ShelfFilter {
+  all(null),
+  reading('reading'),
+  onShelf('on_shelf'),
+  finished('finished');
+
+  const ShelfFilter(this.wireStatus);
+  final String? wireStatus;
+}
+
+class BookshelfQuery {
+  const BookshelfQuery({this.filter = ShelfFilter.all, this.searchQuery = ''});
+
+  final ShelfFilter filter;
+  final String searchQuery;
+
+  @override
+  bool operator ==(Object other) =>
+      identical(this, other) ||
+      (other is BookshelfQuery &&
+          other.filter == filter &&
+          other.searchQuery == searchQuery);
+
+  @override
+  int get hashCode => Object.hash(filter, searchQuery);
+}
+
+abstract interface class BookBuddyApiClient {
+  String get baseUrl;
+  Future<ServerHealthStatus> checkHealth();
+  Future<UserAccount> getMe();
+  Future<List<DiscoveredBook>> searchCatalog(String query);
+  Future<IsbnLookupResponse> lookupIsbn(String isbn);
+  Future<List<Book>> listBooks({
+    ShelfFilter filter = ShelfFilter.all,
+    String? searchQuery,
+  });
+  Future<Book> createBook(CreateBookRequest request);
+  Future<Book> getBook(String bookId);
+  Future<Book> updateBook(String bookId, UpdateBookRequest request);
+  Future<void> deleteBook(String bookId);
+  Future<List<Bookmark>> listBookmarks(String bookId);
+  Future<Bookmark> saveBookmark(String bookId, CreateBookmarkRequest request);
+  Future<void> deleteBookmark(String bookId, String bookmarkId);
+  String? resolveBookCoverUrl(Book book);
+
+  // Virtual copies (Milestone 4)
+  Future<List<FreeEbookCandidate>> listFreeEbooks(String bookId);
+
+  /// Returns `null` when no virtual copy is linked to [bookId].
+  Future<VirtualCopyOverview?> getVirtualCopy(String bookId);
+  Future<VirtualCopyOverview> linkVirtualCopyUrl(
+    String bookId,
+    String url, {
+    VirtualCopySourceType sourceType = VirtualCopySourceType.url,
+  });
+  Future<VirtualCopyOverview> uploadVirtualCopy(
+    String bookId, {
+    required String fileName,
+    required List<int> bytes,
+  });
+  Future<void> deleteVirtualCopy(String bookId);
+  Future<VirtualCopyOverview> calibratePdfOffset(String bookId, int offset);
+
+  /// Moves the current bookmark's virtual cutoff one paragraph/sentence
+  /// backward (`-1`) or forward (`1`).
+  Future<BookmarkAlignmentPreview> nudgeAlignment(String bookId, int direction);
+  Future<ChapterContentSlice> getChapterSlice(
+    String bookId,
+    int chapterIndex, {
+    bool readAhead = false,
+  });
+}
+
+/// Extracts the server's `{"error": "..."}` message from a failed request.
+String describeApiError(Object error) {
+  if (error is DioException) {
+    final data = error.response?.data;
+    if (data is Map && data['error'] is String) return data['error'] as String;
+    if (error.type == DioExceptionType.connectionError ||
+        error.type == DioExceptionType.connectionTimeout) {
+      return 'Could not reach the Book Buddy server.';
+    }
+    return error.message ?? 'Request failed';
+  }
+  return error.toString();
+}
+
+String defaultServerBaseUrl() {
+  const fromDefine = String.fromEnvironment('BOOK_BUDDY_API_URL');
+  if (fromDefine.isNotEmpty) return fromDefine;
+  // Works out of the box on macOS, iOS Simulator, and USB-connected Android
+  // devices with `adb reverse tcp:18085 tcp:18085`. (Use 10.0.2.2:18085 in
+  // Settings if running on an Android Emulator without adb reverse.)
+  return 'http://127.0.0.1:18085';
+}
+
+final serverBaseUrlProvider = StateProvider<String>(
+  (ref) => defaultServerBaseUrl(),
+);
+
+final apiClientProvider = Provider<BookBuddyApiClient>((ref) {
+  final baseUrl = ref.watch(serverBaseUrlProvider);
+  return DioBookBuddyApiClient(baseUrl: baseUrl);
+});
+
+final serverHealthProvider = FutureProvider<ServerHealthStatus>((ref) {
+  return ref.watch(apiClientProvider).checkHealth();
+});
+
+final bookshelfListProvider =
+    FutureProvider.family<List<Book>, BookshelfQuery>((ref, query) {
+  return ref
+      .watch(apiClientProvider)
+      .listBooks(filter: query.filter, searchQuery: query.searchQuery);
+});
+
+final bookDetailProvider = FutureProvider.family<Book, String>((ref, bookId) {
+  return ref.watch(apiClientProvider).getBook(bookId);
+});
+
+final virtualCopyProvider =
+    FutureProvider.family<VirtualCopyOverview?, String>((ref, bookId) {
+  return ref.watch(apiClientProvider).getVirtualCopy(bookId);
+});
+
+final freeEbooksProvider =
+    FutureProvider.family<List<FreeEbookCandidate>, String>((ref, bookId) {
+  return ref.watch(apiClientProvider).listFreeEbooks(bookId);
+});
+
+typedef ChapterSliceKey = ({String bookId, int chapterIndex, bool readAhead});
+
+final chapterSliceProvider =
+    FutureProvider.family<ChapterContentSlice, ChapterSliceKey>((ref, key) {
+  return ref
+      .watch(apiClientProvider)
+      .getChapterSlice(key.bookId, key.chapterIndex, readAhead: key.readAhead);
+});
+
+final bookmarkHistoryProvider =
+    FutureProvider.family<List<Bookmark>, String>((ref, bookId) {
+  return ref.watch(apiClientProvider).listBookmarks(bookId);
+});
+
+class DioBookBuddyApiClient implements BookBuddyApiClient {
+  DioBookBuddyApiClient({required this.baseUrl, Dio? dio})
+    : _dio =
+          dio ??
+          Dio(
+            BaseOptions(
+              baseUrl: baseUrl,
+              connectTimeout: const Duration(seconds: 6),
+              receiveTimeout: const Duration(seconds: 15),
+              headers: const {'Accept': 'application/json'},
+            ),
+          );
+
+  @override
+  final String baseUrl;
+  final Dio _dio;
+
+  @override
+  Future<ServerHealthStatus> checkHealth() async {
+    try {
+      final res = await _dio.get<Map<String, dynamic>>('/health');
+      final data = res.data ?? const {};
+      return ServerHealthStatus(
+        isOnline: data['status'] == 'ok',
+        pgvectorEnabled: data['pgvectorEnabled'] as bool? ?? false,
+      );
+    } on DioException catch (e) {
+      return ServerHealthStatus(
+        isOnline: false,
+        pgvectorEnabled: false,
+        errorMessage: e.message ?? 'Unable to reach server at $baseUrl',
+      );
+    }
+  }
+
+  @override
+  Future<UserAccount> getMe() async {
+    final res = await _dio.get<Map<String, dynamic>>('/api/me');
+    final userJson = res.data!['user'] as Map<String, dynamic>;
+    return UserAccount.fromJson(userJson);
+  }
+
+  @override
+  Future<List<DiscoveredBook>> searchCatalog(String query) async {
+    final res = await _dio.get<Map<String, dynamic>>(
+      '/api/discovery/search',
+      queryParameters: {'q': query},
+    );
+    final raw = res.data!['results'] as List<dynamic>? ?? const [];
+    return raw
+        .map((e) => DiscoveredBook.fromJson(e as Map<String, dynamic>))
+        .toList();
+  }
+
+  @override
+  Future<IsbnLookupResponse> lookupIsbn(String isbn) async {
+    final encoded = Uri.encodeComponent(isbn.trim());
+    final res = await _dio.get<Map<String, dynamic>>(
+      '/api/discovery/isbn/$encoded',
+    );
+    final data = res.data!;
+    return IsbnLookupResponse(
+      isbn: data['isbn'] as String? ?? isbn,
+      result: data['result'] != null
+          ? DiscoveredBook.fromJson(data['result'] as Map<String, dynamic>)
+          : null,
+      existingShelfBook: data['existingShelfBook'] != null
+          ? Book.fromJson(data['existingShelfBook'] as Map<String, dynamic>)
+          : null,
+    );
+  }
+
+  @override
+  Future<List<Book>> listBooks({
+    ShelfFilter filter = ShelfFilter.all,
+    String? searchQuery,
+  }) async {
+    final trimmedSearch = searchQuery?.trim();
+    final res = await _dio.get<Map<String, dynamic>>(
+      '/api/books',
+      queryParameters: {
+        if (filter.wireStatus != null) 'status': filter.wireStatus,
+        if (trimmedSearch != null && trimmedSearch.isNotEmpty)
+          'q': trimmedSearch,
+      },
+    );
+    final rawList = res.data!['books'] as List<dynamic>? ?? const [];
+    return rawList
+        .map((e) => Book.fromJson(e as Map<String, dynamic>))
+        .toList();
+  }
+
+  @override
+  Future<Book> createBook(CreateBookRequest request) async {
+    final res = await _dio.post<Map<String, dynamic>>(
+      '/api/books',
+      data: request.toJson(),
+    );
+    return Book.fromJson(res.data!['book'] as Map<String, dynamic>);
+  }
+
+  @override
+  Future<Book> getBook(String bookId) async {
+    final res = await _dio.get<Map<String, dynamic>>('/api/books/$bookId');
+    return Book.fromJson(res.data!['book'] as Map<String, dynamic>);
+  }
+
+  @override
+  Future<Book> updateBook(String bookId, UpdateBookRequest request) async {
+    final res = await _dio.patch<Map<String, dynamic>>(
+      '/api/books/$bookId',
+      data: request.toJson(),
+    );
+    return Book.fromJson(res.data!['book'] as Map<String, dynamic>);
+  }
+
+  @override
+  Future<void> deleteBook(String bookId) async {
+    await _dio.delete<Map<String, dynamic>>('/api/books/$bookId');
+  }
+
+  @override
+  Future<List<Bookmark>> listBookmarks(String bookId) async {
+    final res = await _dio.get<Map<String, dynamic>>(
+      '/api/books/$bookId/bookmarks',
+    );
+    final raw = res.data!['bookmarks'] as List<dynamic>? ?? const [];
+    return raw
+        .map((e) => Bookmark.fromJson(e as Map<String, dynamic>))
+        .toList();
+  }
+
+  @override
+  Future<Bookmark> saveBookmark(
+    String bookId,
+    CreateBookmarkRequest request,
+  ) async {
+    final res = await _dio.post<Map<String, dynamic>>(
+      '/api/books/$bookId/bookmarks',
+      data: request.toJson(),
+    );
+    return Bookmark.fromJson(res.data!['bookmark'] as Map<String, dynamic>);
+  }
+
+  @override
+  Future<void> deleteBookmark(String bookId, String bookmarkId) async {
+    await _dio.delete<Map<String, dynamic>>(
+      '/api/books/$bookId/bookmarks/$bookmarkId',
+    );
+  }
+
+  @override
+  Future<List<FreeEbookCandidate>> listFreeEbooks(String bookId) async {
+    final res = await _dio.get<Map<String, dynamic>>(
+      '/api/books/$bookId/free-ebooks',
+      // The server waits up to 25s on Gutendex, which is often slow.
+      options: Options(receiveTimeout: const Duration(seconds: 40)),
+    );
+    final raw = res.data!['candidates'] as List<dynamic>? ?? const [];
+    return raw
+        .map((e) => FreeEbookCandidate.fromJson(e as Map<String, dynamic>))
+        .toList();
+  }
+
+  @override
+  Future<VirtualCopyOverview?> getVirtualCopy(String bookId) async {
+    try {
+      final res = await _dio.get<Map<String, dynamic>>(
+        '/api/books/$bookId/virtual-copy',
+      );
+      return VirtualCopyOverview.fromJson(
+        res.data!['overview'] as Map<String, dynamic>,
+      );
+    } on DioException catch (e) {
+      if (e.response?.statusCode == 404) return null;
+      rethrow;
+    }
+  }
+
+  // Downloading & parsing a whole ebook can take a while on the server.
+  static final Options _ingestOptions = Options(
+    sendTimeout: const Duration(minutes: 2),
+    receiveTimeout: const Duration(minutes: 2),
+  );
+
+  @override
+  Future<VirtualCopyOverview> linkVirtualCopyUrl(
+    String bookId,
+    String url, {
+    VirtualCopySourceType sourceType = VirtualCopySourceType.url,
+  }) async {
+    final res = await _dio.post<Map<String, dynamic>>(
+      '/api/books/$bookId/virtual-copy/url',
+      data: {'url': url, 'sourceType': sourceType.wireValue},
+      options: _ingestOptions,
+    );
+    return VirtualCopyOverview.fromJson(
+      res.data!['overview'] as Map<String, dynamic>,
+    );
+  }
+
+  @override
+  Future<VirtualCopyOverview> uploadVirtualCopy(
+    String bookId, {
+    required String fileName,
+    required List<int> bytes,
+  }) async {
+    final res = await _dio.post<Map<String, dynamic>>(
+      '/api/books/$bookId/virtual-copy/upload',
+      queryParameters: {'fileName': fileName},
+      data: Stream.fromIterable([bytes]),
+      options: _ingestOptions.copyWith(
+        contentType: 'application/octet-stream',
+        headers: {Headers.contentLengthHeader: bytes.length},
+      ),
+    );
+    return VirtualCopyOverview.fromJson(
+      res.data!['overview'] as Map<String, dynamic>,
+    );
+  }
+
+  @override
+  Future<void> deleteVirtualCopy(String bookId) async {
+    await _dio.delete<Map<String, dynamic>>('/api/books/$bookId/virtual-copy');
+  }
+
+  @override
+  Future<VirtualCopyOverview> calibratePdfOffset(
+    String bookId,
+    int offset,
+  ) async {
+    final res = await _dio.post<Map<String, dynamic>>(
+      '/api/books/$bookId/virtual-copy/calibrate',
+      data: {'pdfPageOffset': offset},
+    );
+    return VirtualCopyOverview.fromJson(
+      res.data!['overview'] as Map<String, dynamic>,
+    );
+  }
+
+  @override
+  Future<BookmarkAlignmentPreview> nudgeAlignment(
+    String bookId,
+    int direction,
+  ) async {
+    final res = await _dio.post<Map<String, dynamic>>(
+      '/api/books/$bookId/alignment/nudge',
+      data: {'direction': direction},
+    );
+    return BookmarkAlignmentPreview.fromJson(
+      res.data!['alignment'] as Map<String, dynamic>,
+    );
+  }
+
+  @override
+  Future<ChapterContentSlice> getChapterSlice(
+    String bookId,
+    int chapterIndex, {
+    bool readAhead = false,
+  }) async {
+    final res = await _dio.get<Map<String, dynamic>>(
+      '/api/books/$bookId/chapters/$chapterIndex',
+      queryParameters: {if (readAhead) 'readAhead': 'true'},
+    );
+    return ChapterContentSlice.fromJson(
+      res.data!['chapter'] as Map<String, dynamic>,
+    );
+  }
+
+  @override
+  String? resolveBookCoverUrl(Book book) {
+    final hasCached =
+        book.cachedCoverPath != null && book.cachedCoverPath!.isNotEmpty;
+    final hasRemote = book.coverUrl != null && book.coverUrl!.trim().isNotEmpty;
+    if (!hasCached && !hasRemote) return null;
+    final cleanBase = baseUrl.endsWith('/')
+        ? baseUrl.substring(0, baseUrl.length - 1)
+        : baseUrl;
+    return '$cleanBase/api/books/${book.id}/cover';
+  }
+}

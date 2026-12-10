@@ -1,0 +1,24 @@
+library;
+
+export 'auth/auth_middleware.dart';
+export 'auth/tenant_context.dart';
+export 'auth/tenant_storage.dart';
+export 'config/server_config.dart';
+export 'db/book_repository.dart';
+export 'db/bookmark_repository.dart';
+export 'db/database.dart';
+export 'db/migration_runner.dart';
+export 'db/user_repository.dart';
+export 'db/virtual_copy_repository.dart';
+export 'routes/api_router.dart';
+export 'services/alignment/bookmark_position_resolver.dart';
+export 'services/discovery/book_discovery_service.dart';
+export 'services/discovery/gutendex_service.dart';
+export 'services/parsers/epub_parser.dart';
+export 'services/parsers/parsed_book_models.dart';
+export 'services/parsers/pdf_layout.dart';
+export 'services/parsers/pdf_parser.dart';
+export 'services/parsers/poppler_pdf_extractor.dart';
+export 'services/parsers/txt_html_parser.dart';
+export 'services/parsers/virtual_book_parser.dart';
+export 'services/storage/cover_cache_service.dart';
