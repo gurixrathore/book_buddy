@@ -1,3 +1,5 @@
+import 'ai_models.dart';
+
 enum SubscriptionTier {
   owner('owner'),
   free('free'),
@@ -102,6 +104,8 @@ class UserAiSettings {
     required this.hasByokKey,
     required this.hasServerFallbackKey,
     required this.updatedAt,
+    this.byokKeyHint,
+    this.availableModels = AiModels.gemini,
   });
 
   final String userId;
@@ -109,18 +113,30 @@ class UserAiSettings {
   final String preferredModel;
   final bool hasByokKey;
   final bool hasServerFallbackKey;
+
+  /// Last few characters of the saved personal key, e.g. `…x9Qa`.
+  final String? byokKeyHint;
+  final List<AiModelOption> availableModels;
   final DateTime updatedAt;
 
   bool get isConfigured => hasByokKey || hasServerFallbackKey;
 
   factory UserAiSettings.fromJson(Map<String, dynamic> json) {
+    final models = json['availableModels'] as List<dynamic>?;
     return UserAiSettings(
       userId: json['userId'] as String,
-      preferredProvider: json['preferredProvider'] as String? ?? 'gemini',
+      preferredProvider:
+          json['preferredProvider'] as String? ?? AiModels.geminiProviderId,
       preferredModel:
-          json['preferredModel'] as String? ?? 'gemini-3.7-flash',
+          json['preferredModel'] as String? ?? AiModels.defaultGeminiModel,
       hasByokKey: json['hasByokKey'] as bool? ?? false,
       hasServerFallbackKey: json['hasServerFallbackKey'] as bool? ?? false,
+      byokKeyHint: json['byokKeyHint'] as String?,
+      availableModels: models == null
+          ? AiModels.gemini
+          : models
+                .map((m) => AiModelOption.fromJson(m as Map<String, dynamic>))
+                .toList(),
       updatedAt: DateTime.parse(json['updatedAt'] as String),
     );
   }
@@ -131,7 +147,9 @@ class UserAiSettings {
     'preferredModel': preferredModel,
     'hasByokKey': hasByokKey,
     'hasServerFallbackKey': hasServerFallbackKey,
+    'byokKeyHint': byokKeyHint,
     'isConfigured': isConfigured,
+    'availableModels': availableModels.map((m) => m.toJson()).toList(),
     'updatedAt': updatedAt.toUtc().toIso8601String(),
   };
 }

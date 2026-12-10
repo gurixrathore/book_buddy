@@ -12,6 +12,7 @@ class ServerConfig {
     required this.storageDir,
     this.geminiApiKey,
     this.googleBooksApiKey,
+    this.secretKey,
     this.allowTestTenantHeader = false,
   });
 
@@ -25,6 +26,10 @@ class ServerConfig {
   final String storageDir;
   final String? geminiApiKey;
   final String? googleBooksApiKey;
+
+  /// Base64 32-byte secret for encrypting saved API keys
+  /// (`BOOK_BUDDY_SECRET_KEY`). When unset one is generated in [storageDir].
+  final String? secretKey;
 
   /// Only enabled in automated multi-tenant isolation tests.
   final bool allowTestTenantHeader;
@@ -45,6 +50,7 @@ class ServerConfig {
       storageDir: env['BOOK_BUDDY_STORAGE_DIR'] ?? './storage',
       geminiApiKey: _nonEmpty(env['GEMINI_API_KEY']),
       googleBooksApiKey: _nonEmpty(env['GOOGLE_BOOKS_API_KEY']),
+      secretKey: _nonEmpty(env['BOOK_BUDDY_SECRET_KEY']),
       allowTestTenantHeader: allowTestTenantHeader,
     );
   }

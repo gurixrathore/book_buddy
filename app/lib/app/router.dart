@@ -7,6 +7,7 @@ import '../features/notebook/annotation_search_screen.dart';
 import '../features/notebook/notebook_screen.dart';
 import '../features/reading_hub/reading_hub_screen.dart';
 import '../features/settings/settings_screen.dart';
+import '../features/summaries/summaries_screen.dart';
 import '../features/virtual_copy/chapter_reader_screen.dart';
 import '../features/virtual_copy/virtual_copy_screen.dart';
 
@@ -41,6 +42,17 @@ final appRouterProvider = Provider<GoRouter>((ref) {
             path: 'virtual-copy',
             builder: (context, state) => VirtualCopyScreen(
               bookId: state.pathParameters['bookId']!,
+            ),
+          ),
+          GoRoute(
+            path: 'summaries',
+            builder: (context, state) => SummariesScreen(
+              bookId: state.pathParameters['bookId']!,
+              initialTab: switch (state.uri.queryParameters['tab']) {
+                'so-far' => 1,
+                'last-session' => 2,
+                _ => 0,
+              },
             ),
           ),
           GoRoute(

@@ -24,6 +24,7 @@ class _VirtualCopyScreenState extends ConsumerState<VirtualCopyScreen> {
     ref.invalidate(virtualCopyProvider(widget.bookId));
     ref.invalidate(bookDetailProvider(widget.bookId));
     ref.invalidate(bookmarkHistoryProvider(widget.bookId));
+    ref.invalidate(summariesProvider(widget.bookId));
     ref.invalidate(chapterSliceProvider);
   }
 

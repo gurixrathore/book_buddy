@@ -126,6 +126,7 @@ class _PutBackOnShelfSheetState extends ConsumerState<PutBackOnShelfSheet> {
       );
       ref.invalidate(bookDetailProvider(widget.book.id));
       ref.invalidate(bookmarkHistoryProvider(widget.book.id));
+      ref.invalidate(summariesProvider(widget.book.id));
       ref.invalidate(bookshelfListProvider);
       ref.invalidate(virtualCopyProvider(widget.book.id));
       ref.invalidate(chapterSliceProvider);

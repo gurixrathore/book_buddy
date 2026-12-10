@@ -102,6 +102,7 @@ class _ReadingHubScreenState extends ConsumerState<ReadingHubScreen> {
       await ref.read(apiClientProvider).deleteBookmark(book.id, bm.id);
       ref.invalidate(bookDetailProvider(book.id));
       ref.invalidate(bookmarkHistoryProvider(book.id));
+      ref.invalidate(summariesProvider(book.id));
       ref.invalidate(bookshelfListProvider);
       if (!mounted) return;
       ScaffoldMessenger.of(context).showSnackBar(
@@ -142,6 +143,7 @@ class _ReadingHubScreenState extends ConsumerState<ReadingHubScreen> {
                   onPressed: () {
                     ref.invalidate(bookDetailProvider(widget.bookId));
                     ref.invalidate(bookmarkHistoryProvider(widget.bookId));
+                    ref.invalidate(summariesProvider(widget.bookId));
                   },
                   icon: const Icon(Icons.refresh_rounded),
                   label: const Text('Retry'),
@@ -183,6 +185,7 @@ class _ReadingHubScreenState extends ConsumerState<ReadingHubScreen> {
                 onRefresh: () async {
                   ref.invalidate(bookDetailProvider(widget.bookId));
                   ref.invalidate(bookmarkHistoryProvider(widget.bookId));
+                  ref.invalidate(summariesProvider(widget.bookId));
                   await ref.read(bookDetailProvider(widget.bookId).future);
                 },
                 child: ListView(
@@ -211,6 +214,8 @@ class _ReadingHubScreenState extends ConsumerState<ReadingHubScreen> {
                     ),
                     const SizedBox(height: 8),
                     _NotebookCard(bookId: book.id),
+                    const SizedBox(height: 8),
+                    _SummariesCard(book: book),
                     const SizedBox(height: 20),
                     _BookmarkTimelineSection(
                       book: book,
@@ -657,6 +662,58 @@ class _NotebookCard extends ConsumerWidget {
               ? 'Highlight lines, jot notes, and link to other books.'
               : parts.join(' · '),
         ),
+        trailing: const Icon(Icons.chevron_right_rounded),
+      ),
+    );
+  }
+}
+
+class _SummariesCard extends ConsumerWidget {
+  const _SummariesCard({required this.book});
+
+  final Book book;
+
+  @override
+  Widget build(BuildContext context, WidgetRef ref) {
+    final scheme = Theme.of(context).colorScheme;
+    final summaries = ref.watch(summariesProvider(book.id)).valueOrNull;
+    const labels = {
+      SummaryScope.currentChapter: 'this chapter',
+      SummaryScope.upToBookmark: 'so far',
+      SummaryScope.sessionDelta: 'last session',
+    };
+    final ready = [
+      for (final scope in SummaryScope.values)
+        if (summaries?.any((s) => s.scope == scope && !s.isStale) ?? false)
+          labels[scope]!,
+    ];
+    final subtitle = !book.hasVirtualCopy
+        ? 'Link a virtual copy to get spoiler-safe AI summaries.'
+        : book.currentBookmark == null
+        ? 'Save a bookmark, then catch up without spoilers.'
+        : ready.isNotEmpty
+        ? 'Ready for page ${book.currentBookmark!.pageNumber}: '
+              '${ready.join(', ')}.'
+        : 'Catch up on this chapter, everything so far, or your last '
+              'session — never past page ${book.currentBookmark!.pageNumber}.';
+
+    return Card(
+      child: ListTile(
+        key: const Key('summaries_card'),
+        onTap: () => context.push('/books/${book.id}/summaries'),
+        contentPadding: const EdgeInsets.symmetric(horizontal: 16, vertical: 6),
+        leading: CircleAvatar(
+          backgroundColor: scheme.secondaryContainer,
+          child: Icon(
+            Icons.auto_awesome_rounded,
+            color: scheme.onSecondaryContainer,
+          ),
+        ),
+        title: const Text(
+          'Summaries',
+          style: TextStyle(fontWeight: FontWeight.w700),
+        ),
+        subtitle: Text(subtitle),
         trailing: const Icon(Icons.chevron_right_rounded),
       ),
     );

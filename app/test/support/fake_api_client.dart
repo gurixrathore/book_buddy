@@ -1,5 +1,6 @@
 import 'package:book_buddy_app/core/api_client.dart';
 import 'package:book_buddy_shared/book_buddy_shared.dart';
+import 'package:dio/dio.dart';
 
 /// In-memory stand-in for the Book Buddy server used by widget tests.
 class FakeBookBuddyApiClient implements BookBuddyApiClient {
@@ -691,5 +692,111 @@ class FakeBookBuddyApiClient implements BookBuddyApiClient {
       book: book,
       alreadyOnShelf: false,
     );
+  }
+
+  // --- AI settings & summaries (Milestone 6) ---------------------------------
+
+  UserAiSettings aiSettings = UserAiSettings(
+    userId: UserAccount.localOwnerId,
+    preferredProvider: 'gemini',
+    preferredModel: AiModels.defaultGeminiModel,
+    hasByokKey: false,
+    hasServerFallbackKey: false,
+    updatedAt: DateTime.utc(2026, 12, 10),
+  );
+  final List<UpdateAiSettingsRequest> aiSettingsUpdates = [];
+  AiConnectionTestResult aiTestResult = const AiConnectionTestResult(
+    ok: true,
+    message: 'Connected to gemini-3.7-flash',
+    modelId: 'gemini-3.7-flash',
+    latencyMs: 420,
+  );
+
+  final Map<String, List<Summary>> summariesByBook = {};
+  final List<({String bookId, SummaryScope scope, bool refresh})>
+  summaryRequests = [];
+
+  /// Server errors to answer with, per scope: `(status, code, message)`.
+  final Map<SummaryScope, (int, String, String)> summaryErrors = {};
+
+  @override
+  Future<UserAiSettings> getAiSettings() async => aiSettings;
+
+  @override
+  Future<UserAiSettings> updateAiSettings(UpdateAiSettingsRequest r) async {
+    aiSettingsUpdates.add(r);
+    final key = r.apiKey;
+    final hasKey = r.clearApiKey
+        ? false
+        : (key != null || aiSettings.hasByokKey);
+    aiSettings = UserAiSettings(
+      userId: aiSettings.userId,
+      preferredProvider: r.preferredProvider ?? aiSettings.preferredProvider,
+      preferredModel: r.preferredModel ?? aiSettings.preferredModel,
+      hasByokKey: hasKey,
+      hasServerFallbackKey: aiSettings.hasServerFallbackKey,
+      byokKeyHint: !hasKey
+          ? null
+          : key != null
+          ? '…${key.substring(key.length - 4)}'
+          : aiSettings.byokKeyHint,
+      updatedAt: DateTime.utc(2026, 12, 10, 1),
+    );
+    return aiSettings;
+  }
+
+  @override
+  Future<AiConnectionTestResult> testAiConnection() async => aiTestResult;
+
+  @override
+  Future<List<Summary>> listSummaries(String bookId) async =>
+      List.of(summariesByBook[bookId] ?? const []);
+
+  @override
+  Future<Summary> generateSummary(
+    String bookId,
+    SummaryScope scope, {
+    bool refresh = false,
+  }) async {
+    summaryRequests.add((bookId: bookId, scope: scope, refresh: refresh));
+    final error = summaryErrors[scope];
+    if (error != null) {
+      final options = RequestOptions(path: '/api/books/$bookId/summaries');
+      throw DioException(
+        requestOptions: options,
+        type: DioExceptionType.badResponse,
+        response: Response(
+          requestOptions: options,
+          statusCode: error.$1,
+          data: {'error': error.$3, 'code': error.$2},
+        ),
+      );
+    }
+    final n = summaryRequests.length;
+    final summary = Summary(
+      id: 'sum-$n',
+      userId: UserAccount.localOwnerId,
+      bookId: bookId,
+      scope: scope,
+      chapterIndex: 1,
+      chapterTitle: 'Chapter 2. The Ledger',
+      coveredChapterCount: scope == SummaryScope.upToBookmark ? 2 : 1,
+      maxCharOffset: 500,
+      contentMarkdown: switch (scope) {
+        SummaryScope.currentChapter =>
+          'Mara finds the **lantern** still burning.\n\n- The miller is gone\n- The cellar door is open',
+        SummaryScope.upToBookmark =>
+          '## Story so far\nMara delivers a letter (version $n).\n\n## Where you left off\nIn the cellar.',
+        SummaryScope.sessionDelta =>
+          '## Last session\n- Mara returns to the mill\n\n## Where you left off\nThe ledger.',
+      },
+      modelId: aiSettings.preferredModel,
+      createdAt: DateTime.utc(2026, 12, 10, 2),
+    );
+    final list = summariesByBook.putIfAbsent(bookId, () => [])
+      ..removeWhere((s) => s.scope == scope)
+      ..add(summary);
+    assert(list.isNotEmpty);
+    return summary;
   }
 }

@@ -123,6 +123,19 @@ abstract interface class BookBuddyApiClient {
   Future<ReferenceLink> createReference(CreateReferenceRequest request);
   Future<void> deleteReference(String referenceId);
   Future<PromotedReference> promoteReference(String referenceId);
+
+  // AI settings & summaries (Milestone 6)
+  Future<UserAiSettings> getAiSettings();
+  Future<UserAiSettings> updateAiSettings(UpdateAiSettingsRequest request);
+  Future<AiConnectionTestResult> testAiConnection();
+
+  /// Latest stored summary per scope (may be stale).
+  Future<List<Summary>> listSummaries(String bookId);
+  Future<Summary> generateSummary(
+    String bookId,
+    SummaryScope scope, {
+    bool refresh = false,
+  });
 }
 
 /// Result of "Add to Bookshelf" on a cited external book.
@@ -150,6 +163,16 @@ String describeApiError(Object error) {
     return error.message ?? 'Request failed';
   }
   return error.toString();
+}
+
+/// The server's machine-readable `code` for a failed request, if any
+/// (e.g. `ai_invalidKey`, `no_virtual_copy`).
+String? apiErrorCode(Object error) {
+  if (error is DioException) {
+    final data = error.response?.data;
+    if (data is Map && data['code'] is String) return data['code'] as String;
+  }
+  return null;
 }
 
 String defaultServerBaseUrl() {
@@ -264,6 +287,17 @@ void invalidateNotebook(WidgetRef ref, String bookId, {String? otherBookId}) {
     ref.invalidate(backlinksProvider(otherBookId));
   }
 }
+
+final aiSettingsProvider = FutureProvider<UserAiSettings>((ref) {
+  return ref.watch(apiClientProvider).getAiSettings();
+});
+
+final summariesProvider = FutureProvider.family<List<Summary>, String>((
+  ref,
+  bookId,
+) {
+  return ref.watch(apiClientProvider).listSummaries(bookId);
+});
 
 final bookmarkHistoryProvider =
     FutureProvider.family<List<Bookmark>, String>((ref, bookId) {
@@ -642,6 +676,63 @@ class DioBookBuddyApiClient implements BookBuddyApiClient {
       book: Book.fromJson(data['book'] as Map<String, dynamic>),
       alreadyOnShelf: data['alreadyOnShelf'] as bool? ?? false,
     );
+  }
+
+  @override
+  Future<UserAiSettings> getAiSettings() async {
+    final res = await _dio.get<Map<String, dynamic>>('/api/settings/ai');
+    return UserAiSettings.fromJson(
+      res.data!['settings'] as Map<String, dynamic>,
+    );
+  }
+
+  @override
+  Future<UserAiSettings> updateAiSettings(
+    UpdateAiSettingsRequest request,
+  ) async {
+    final res = await _dio.put<Map<String, dynamic>>(
+      '/api/settings/ai',
+      data: request.toJson(),
+    );
+    return UserAiSettings.fromJson(
+      res.data!['settings'] as Map<String, dynamic>,
+    );
+  }
+
+  @override
+  Future<AiConnectionTestResult> testAiConnection() async {
+    final res = await _dio.post<Map<String, dynamic>>(
+      '/api/settings/ai/test',
+      options: Options(receiveTimeout: const Duration(seconds: 60)),
+    );
+    return AiConnectionTestResult.fromJson(
+      res.data!['result'] as Map<String, dynamic>,
+    );
+  }
+
+  @override
+  Future<List<Summary>> listSummaries(String bookId) async {
+    final res = await _dio.get<Map<String, dynamic>>(
+      '/api/books/$bookId/summaries',
+    );
+    return (res.data!['summaries'] as List<dynamic>)
+        .map((e) => Summary.fromJson(e as Map<String, dynamic>))
+        .toList();
+  }
+
+  @override
+  Future<Summary> generateSummary(
+    String bookId,
+    SummaryScope scope, {
+    bool refresh = false,
+  }) async {
+    final res = await _dio.post<Map<String, dynamic>>(
+      '/api/books/$bookId/summaries',
+      data: {'scope': scope.wireValue, 'refresh': refresh},
+      // A first "so far" summary of a long book makes many AI calls.
+      options: Options(receiveTimeout: const Duration(minutes: 6)),
+    );
+    return Summary.fromJson(res.data!['summary'] as Map<String, dynamic>);
   }
 
   @override
