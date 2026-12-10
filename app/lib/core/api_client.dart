@@ -98,6 +98,43 @@ abstract interface class BookBuddyApiClient {
     int chapterIndex, {
     bool readAhead = false,
   });
+
+  // Annotations & references (Milestone 5)
+  Future<List<Annotation>> listAnnotations(String bookId);
+  Future<Annotation> createAnnotation(
+    String bookId,
+    CreateAnnotationRequest request,
+  );
+
+  /// Partial update: only the keys in [patch] change.
+  Future<Annotation> updateAnnotation(
+    String bookId,
+    String annotationId,
+    Map<String, dynamic> patch,
+  );
+  Future<void> deleteAnnotation(String bookId, String annotationId);
+  Future<List<AnnotationSearchHit>> searchAnnotations({
+    String? query,
+    String? tag,
+  });
+  Future<List<ReferenceLink>> listBookReferences(String bookId);
+  Future<List<Backlink>> listBacklinks(String bookId);
+  Future<ReferenceLink> createReference(CreateReferenceRequest request);
+  Future<void> deleteReference(String referenceId);
+  Future<PromotedReference> promoteReference(String referenceId);
+}
+
+/// Result of "Add to Bookshelf" on a cited external book.
+class PromotedReference {
+  const PromotedReference({
+    required this.reference,
+    required this.book,
+    required this.alreadyOnShelf,
+  });
+
+  final ReferenceLink reference;
+  final Book book;
+  final bool alreadyOnShelf;
 }
 
 /// Extracts the server's `{"error": "..."}` message from a failed request.
@@ -165,6 +202,33 @@ final chapterSliceProvider =
       .watch(apiClientProvider)
       .getChapterSlice(key.bookId, key.chapterIndex, readAhead: key.readAhead);
 });
+
+final annotationsProvider =
+    FutureProvider.family<List<Annotation>, String>((ref, bookId) {
+  return ref.watch(apiClientProvider).listAnnotations(bookId);
+});
+
+final bookReferencesProvider =
+    FutureProvider.family<List<ReferenceLink>, String>((ref, bookId) {
+  return ref.watch(apiClientProvider).listBookReferences(bookId);
+});
+
+final backlinksProvider =
+    FutureProvider.family<List<Backlink>, String>((ref, bookId) {
+  return ref.watch(apiClientProvider).listBacklinks(bookId);
+});
+
+/// Refreshes everything that shows annotations or links for [bookId]
+/// (and, for links, the other book's backlinks).
+void invalidateNotebook(WidgetRef ref, String bookId, {String? otherBookId}) {
+  ref.invalidate(annotationsProvider(bookId));
+  ref.invalidate(bookReferencesProvider(bookId));
+  ref.invalidate(backlinksProvider(bookId));
+  if (otherBookId != null) {
+    ref.invalidate(annotationsProvider(otherBookId));
+    ref.invalidate(backlinksProvider(otherBookId));
+  }
+}
 
 final bookmarkHistoryProvider =
     FutureProvider.family<List<Bookmark>, String>((ref, bookId) {
@@ -437,6 +501,111 @@ class DioBookBuddyApiClient implements BookBuddyApiClient {
     );
     return ChapterContentSlice.fromJson(
       res.data!['chapter'] as Map<String, dynamic>,
+    );
+  }
+
+  @override
+  Future<List<Annotation>> listAnnotations(String bookId) async {
+    final res = await _dio.get<Map<String, dynamic>>(
+      '/api/books/$bookId/annotations',
+    );
+    return (res.data!['annotations'] as List<dynamic>)
+        .map((e) => Annotation.fromJson(e as Map<String, dynamic>))
+        .toList();
+  }
+
+  @override
+  Future<Annotation> createAnnotation(
+    String bookId,
+    CreateAnnotationRequest request,
+  ) async {
+    final res = await _dio.post<Map<String, dynamic>>(
+      '/api/books/$bookId/annotations',
+      data: request.toJson(),
+    );
+    return Annotation.fromJson(res.data!['annotation'] as Map<String, dynamic>);
+  }
+
+  @override
+  Future<Annotation> updateAnnotation(
+    String bookId,
+    String annotationId,
+    Map<String, dynamic> patch,
+  ) async {
+    final res = await _dio.patch<Map<String, dynamic>>(
+      '/api/books/$bookId/annotations/$annotationId',
+      data: patch,
+    );
+    return Annotation.fromJson(res.data!['annotation'] as Map<String, dynamic>);
+  }
+
+  @override
+  Future<void> deleteAnnotation(String bookId, String annotationId) async {
+    await _dio.delete<void>('/api/books/$bookId/annotations/$annotationId');
+  }
+
+  @override
+  Future<List<AnnotationSearchHit>> searchAnnotations({
+    String? query,
+    String? tag,
+  }) async {
+    final res = await _dio.get<Map<String, dynamic>>(
+      '/api/annotations/search',
+      queryParameters: {
+        if (query != null && query.trim().isNotEmpty) 'q': query.trim(),
+        if (tag != null && tag.trim().isNotEmpty) 'tag': tag.trim(),
+      },
+    );
+    return (res.data!['results'] as List<dynamic>)
+        .map((e) => AnnotationSearchHit.fromJson(e as Map<String, dynamic>))
+        .toList();
+  }
+
+  @override
+  Future<List<ReferenceLink>> listBookReferences(String bookId) async {
+    final res = await _dio.get<Map<String, dynamic>>(
+      '/api/books/$bookId/references',
+    );
+    return (res.data!['references'] as List<dynamic>)
+        .map((e) => ReferenceLink.fromJson(e as Map<String, dynamic>))
+        .toList();
+  }
+
+  @override
+  Future<List<Backlink>> listBacklinks(String bookId) async {
+    final res = await _dio.get<Map<String, dynamic>>(
+      '/api/books/$bookId/backlinks',
+    );
+    return (res.data!['backlinks'] as List<dynamic>)
+        .map((e) => Backlink.fromJson(e as Map<String, dynamic>))
+        .toList();
+  }
+
+  @override
+  Future<ReferenceLink> createReference(CreateReferenceRequest request) async {
+    final res = await _dio.post<Map<String, dynamic>>(
+      '/api/references',
+      data: request.toJson(),
+    );
+    return ReferenceLink.fromJson(res.data!['reference'] as Map<String, dynamic>);
+  }
+
+  @override
+  Future<void> deleteReference(String referenceId) async {
+    await _dio.delete<void>('/api/references/$referenceId');
+  }
+
+  @override
+  Future<PromotedReference> promoteReference(String referenceId) async {
+    final res = await _dio.post<Map<String, dynamic>>(
+      '/api/references/$referenceId/promote',
+      options: Options(receiveTimeout: const Duration(seconds: 40)),
+    );
+    final data = res.data!;
+    return PromotedReference(
+      reference: ReferenceLink.fromJson(data['reference'] as Map<String, dynamic>),
+      book: Book.fromJson(data['book'] as Map<String, dynamic>),
+      alreadyOnShelf: data['alreadyOnShelf'] as bool? ?? false,
     );
   }
 

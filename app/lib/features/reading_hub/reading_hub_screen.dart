@@ -209,6 +209,8 @@ class _ReadingHubScreenState extends ConsumerState<ReadingHubScreen> {
                       book: book,
                       onTap: () => _openVirtualCopy(book),
                     ),
+                    const SizedBox(height: 8),
+                    _NotebookCard(bookId: book.id),
                     const SizedBox(height: 20),
                     _BookmarkTimelineSection(
                       book: book,
@@ -606,6 +608,55 @@ class _VirtualCompanionStatusCard extends ConsumerWidget {
           style: const TextStyle(fontWeight: FontWeight.w700),
         ),
         subtitle: Text(subtitle),
+        trailing: const Icon(Icons.chevron_right_rounded),
+      ),
+    );
+  }
+}
+
+class _NotebookCard extends ConsumerWidget {
+  const _NotebookCard({required this.bookId});
+
+  final String bookId;
+
+  @override
+  Widget build(BuildContext context, WidgetRef ref) {
+    final scheme = Theme.of(context).colorScheme;
+    final annotations = ref.watch(annotationsProvider(bookId)).valueOrNull;
+    final backlinks = ref.watch(backlinksProvider(bookId)).valueOrNull ?? const [];
+    final highlights = annotations
+            ?.where((a) => a.kind == AnnotationKind.highlight)
+            .length ??
+        0;
+    final notes = annotations
+            ?.where((a) => a.kind == AnnotationKind.note)
+            .length ??
+        0;
+    final parts = <String>[
+      if (highlights > 0) '$highlights highlight${highlights == 1 ? '' : 's'}',
+      if (notes > 0) '$notes note${notes == 1 ? '' : 's'}',
+      if (backlinks.isNotEmpty)
+        'referenced from ${backlinks.length} place${backlinks.length == 1 ? '' : 's'}',
+    ];
+
+    return Card(
+      child: ListTile(
+        key: const Key('notebook_card'),
+        onTap: () => context.push('/books/$bookId/notebook'),
+        contentPadding: const EdgeInsets.symmetric(horizontal: 16, vertical: 6),
+        leading: CircleAvatar(
+          backgroundColor: scheme.tertiaryContainer,
+          child: Icon(Icons.edit_note_rounded, color: scheme.onTertiaryContainer),
+        ),
+        title: const Text(
+          'Notebook',
+          style: TextStyle(fontWeight: FontWeight.w700),
+        ),
+        subtitle: Text(
+          parts.isEmpty
+              ? 'Highlight lines, jot notes, and link to other books.'
+              : parts.join(' · '),
+        ),
         trailing: const Icon(Icons.chevron_right_rounded),
       ),
     );

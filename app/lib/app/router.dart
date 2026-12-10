@@ -3,6 +3,8 @@ import 'package:go_router/go_router.dart';
 
 import '../features/book_discovery/add_book_screen.dart';
 import '../features/bookshelf/bookshelf_screen.dart';
+import '../features/notebook/annotation_search_screen.dart';
+import '../features/notebook/notebook_screen.dart';
 import '../features/reading_hub/reading_hub_screen.dart';
 import '../features/settings/settings_screen.dart';
 import '../features/virtual_copy/chapter_reader_screen.dart';
@@ -42,6 +44,12 @@ final appRouterProvider = Provider<GoRouter>((ref) {
             ),
           ),
           GoRoute(
+            path: 'notebook',
+            builder: (context, state) => NotebookScreen(
+              bookId: state.pathParameters['bookId']!,
+            ),
+          ),
+          GoRoute(
             path: 'chapters/:chapterIndex',
             builder: (context, state) => ChapterReaderScreen(
               bookId: state.pathParameters['bookId']!,
@@ -50,6 +58,10 @@ final appRouterProvider = Provider<GoRouter>((ref) {
             ),
           ),
         ],
+      ),
+      GoRoute(
+        path: '/search-notes',
+        builder: (context, state) => const AnnotationSearchScreen(),
       ),
       GoRoute(
         path: '/settings',

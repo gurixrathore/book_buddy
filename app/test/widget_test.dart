@@ -6,424 +6,7 @@ import 'package:flutter_riverpod/flutter_riverpod.dart';
 import 'package:flutter_test/flutter_test.dart';
 import 'package:go_router/go_router.dart';
 
-class FakeBookBuddyApiClient implements BookBuddyApiClient {
-  FakeBookBuddyApiClient(this._books, {this.catalogResults = const []});
-
-  final List<Book> _books;
-  final List<DiscoveredBook> catalogResults;
-  final Map<String, List<Bookmark>> _bookmarksByBook = {};
-
-  @override
-  String get baseUrl => 'http://127.0.0.1:18085';
-
-  @override
-  Future<ServerHealthStatus> checkHealth() async {
-    return const ServerHealthStatus(isOnline: true, pgvectorEnabled: true);
-  }
-
-  @override
-  Future<UserAccount> getMe() async {
-    final now = DateTime.utc(2026, 12, 9);
-    return UserAccount(
-      id: UserAccount.localOwnerId,
-      displayName: 'Personal Reader',
-      authProvider: 'local_owner',
-      subscriptionTier: SubscriptionTier.owner,
-      subscriptionStatus: SubscriptionStatus.active,
-      createdAt: now,
-      updatedAt: now,
-    );
-  }
-
-  /// Per-query artificial latency, to reproduce out-of-order replies.
-  final Map<String, Duration> searchDelays = {};
-
-  @override
-  Future<List<DiscoveredBook>> searchCatalog(String query) async {
-    final delay = searchDelays[query];
-    if (delay != null) await Future<void>.delayed(delay);
-    final q = query.toLowerCase();
-    return catalogResults
-        .where((b) => b.title.toLowerCase().contains(q))
-        .toList();
-  }
-
-  @override
-  Future<IsbnLookupResponse> lookupIsbn(String isbn) async {
-    final clean = IsbnUtils.normalize(isbn);
-    final match = catalogResults
-        .where((b) => b.isbn13 == clean || b.isbn10 == clean)
-        .firstOrNull;
-    final existing = _books
-        .where((b) => b.isbn13 == clean || b.isbn10 == clean)
-        .firstOrNull;
-    return IsbnLookupResponse(
-      isbn: clean,
-      result: match,
-      existingShelfBook: existing,
-    );
-  }
-
-  @override
-  Future<List<Book>> listBooks({
-    ShelfFilter filter = ShelfFilter.all,
-    String? searchQuery,
-  }) async {
-    var result = _books.toList();
-    switch (filter) {
-      case ShelfFilter.all:
-        break;
-      case ShelfFilter.reading:
-        result = result
-            .where((b) => b.status == ReadingStatus.reading)
-            .toList();
-      case ShelfFilter.onShelf:
-        result = result
-            .where(
-              (b) =>
-                  b.status == ReadingStatus.toRead ||
-                  b.status == ReadingStatus.paused,
-            )
-            .toList();
-      case ShelfFilter.finished:
-        result = result
-            .where((b) => b.status == ReadingStatus.finished)
-            .toList();
-    }
-    final q = searchQuery?.trim().toLowerCase() ?? '';
-    if (q.isNotEmpty) {
-      result = result
-          .where(
-            (b) =>
-                b.title.toLowerCase().contains(q) ||
-                b.authors.any((a) => a.toLowerCase().contains(q)),
-          )
-          .toList();
-    }
-    return result;
-  }
-
-  @override
-  Future<Book> createBook(CreateBookRequest request) async {
-    final now = DateTime.utc(2026, 12, 9, 17);
-    final created = Book(
-      id: '22222222-2222-4222-8222-222222222222',
-      userId: UserAccount.localOwnerId,
-      title: request.title,
-      subtitle: request.subtitle,
-      authors: request.authors,
-      description: request.description,
-      googleBooksId: request.googleBooksId,
-      isbn13: request.isbn13,
-      isbn10: request.isbn10,
-      coverUrl: request.coverUrl,
-      totalPages: request.totalPages,
-      medium: request.medium,
-      status: request.status,
-      createdAt: now,
-      updatedAt: now,
-    );
-    _books.add(created);
-    return created;
-  }
-
-  @override
-  Future<Book> getBook(String bookId) async {
-    return _books.firstWhere((b) => b.id == bookId);
-  }
-
-  @override
-  Future<Book> updateBook(String bookId, UpdateBookRequest request) async {
-    final idx = _books.indexWhere((b) => b.id == bookId);
-    final existing = _books[idx];
-    final updated = Book(
-      id: existing.id,
-      userId: existing.userId,
-      title: request.title ?? existing.title,
-      authors: request.authors ?? existing.authors,
-      totalPages: request.totalPages ?? existing.totalPages,
-      medium: request.medium ?? existing.medium,
-      status: request.status ?? existing.status,
-      createdAt: existing.createdAt,
-      updatedAt: DateTime.utc(2026, 12, 9, 18),
-      currentBookmark: existing.currentBookmark,
-    );
-    _books[idx] = updated;
-    return updated;
-  }
-
-  @override
-  Future<void> deleteBook(String bookId) async {
-    _books.removeWhere((b) => b.id == bookId);
-  }
-
-  @override
-  Future<List<Bookmark>> listBookmarks(String bookId) async {
-    return _bookmarksByBook[bookId] ?? const [];
-  }
-
-  @override
-  Future<Bookmark> saveBookmark(
-    String bookId,
-    CreateBookmarkRequest request,
-  ) async {
-    final idx = _books.indexWhere((b) => b.id == bookId);
-    final book = _books[idx];
-    final now = DateTime.now().toUtc();
-    final history = (_bookmarksByBook[bookId] ?? const [])
-        .map(
-          (bm) => Bookmark(
-            id: bm.id,
-            userId: bm.userId,
-            bookId: bm.bookId,
-            pageNumber: bm.pageNumber,
-            progressFraction: bm.progressFraction,
-            note: bm.note,
-            anchorSnippet: bm.anchorSnippet,
-            isCurrent: false,
-            createdAt: bm.createdAt,
-            updatedAt: now,
-          ),
-        )
-        .toList();
-
-    final created = Bookmark(
-      id: 'bm-${history.length + 1}',
-      userId: UserAccount.localOwnerId,
-      bookId: bookId,
-      pageNumber: request.pageNumber,
-      progressFraction: book.totalPages != null && book.totalPages! > 0
-          ? (request.pageNumber / book.totalPages!).clamp(0.0, 1.0)
-          : null,
-      note: request.note,
-      anchorSnippet: request.anchorSnippet,
-      isCurrent: true,
-      createdAt: now,
-      updatedAt: now,
-    );
-    _bookmarksByBook[bookId] = [created, ...history];
-
-    final nextStatus = request.markFinished
-        ? ReadingStatus.finished
-        : request.shelve
-        ? ReadingStatus.paused
-        : ReadingStatus.reading;
-
-    _books[idx] = Book(
-      id: book.id,
-      userId: book.userId,
-      title: book.title,
-      authors: book.authors,
-      totalPages: book.totalPages,
-      medium: book.medium,
-      status: nextStatus,
-      lastReadAt: now,
-      createdAt: book.createdAt,
-      updatedAt: now,
-      currentBookmark: created,
-    );
-    return created;
-  }
-
-  @override
-  Future<void> deleteBookmark(String bookId, String bookmarkId) async {
-    final list = [...?_bookmarksByBook[bookId]]
-      ..removeWhere((b) => b.id == bookmarkId);
-    _bookmarksByBook[bookId] = list;
-  }
-
-  @override
-  String? resolveBookCoverUrl(Book book) => null;
-
-  // --- Virtual copies (in-memory) ---
-  static const chapterTexts = [
-    'Mara walked down to the old mill carrying a lantern.',
-    'She found a ledger filled with names she recognised.',
-    'The miller was her long-lost father all along.',
-  ];
-  final Map<String, VirtualCopyOverview> _copies = {};
-  int _cutoff = 0;
-
-  List<FreeEbookCandidate> freeEbooks = const [
-    FreeEbookCandidate(
-      gutenbergId: 4242,
-      title: 'The Valley Mill',
-      authors: ['Hart, Mara'],
-      txtUrl: 'https://www.gutenberg.org/ebooks/4242.txt.utf-8',
-      downloadCount: 1200,
-    ),
-  ];
-  String? lastLinkedUrl;
-
-  VirtualCopyOverview _buildOverview(String bookId) {
-    final now = DateTime.utc(2026, 12, 9);
-    var start = 0;
-    final chapters = <VirtualChapter>[];
-    for (var i = 0; i < chapterTexts.length; i++) {
-      final end = start + chapterTexts[i].length;
-      chapters.add(
-        VirtualChapter(
-          id: 'ch$i',
-          userId: UserAccount.localOwnerId,
-          virtualCopyId: 'vc-$bookId',
-          chapterIndex: i,
-          title: 'Chapter ${i + 1}',
-          startCharOffset: start,
-          endCharOffset: end,
-          wordCount: chapterTexts[i].split(' ').length,
-        ),
-      );
-      start = end;
-    }
-    final hasBookmark = (_bookmarksByBook[bookId] ?? const []).isNotEmpty;
-    final ch = chapters.lastWhere(
-      (c) => c.startCharOffset < _cutoff,
-      orElse: () => chapters.first,
-    );
-    return VirtualCopyOverview(
-      virtualCopy: VirtualCopy(
-        id: 'vc-$bookId',
-        userId: UserAccount.localOwnerId,
-        bookId: bookId,
-        sourceType: VirtualCopySourceType.gutenberg,
-        format: VirtualCopyFormat.txt,
-        parseStatus: 'ready',
-        totalCharLength: start,
-        totalWords: 27,
-        createdAt: now,
-        updatedAt: now,
-      ),
-      chapters: chapters,
-      currentAlignment: hasBookmark
-          ? BookmarkAlignmentPreview(
-              resolvedCharOffset: _cutoff,
-              totalCharLength: start,
-              resolutionMethod: 'snippet',
-              chapterIndex: ch.chapterIndex,
-              chapterTitle: ch.title,
-              endingPreviewSnippet: chapterTexts
-                  .join()
-                  .substring(0, _cutoff)
-                  .split(' ')
-                  .reversed
-                  .take(4)
-                  .toList()
-                  .reversed
-                  .join(' '),
-            )
-          : null,
-    );
-  }
-
-  void _markLinked(String bookId) {
-    final idx = _books.indexWhere((b) => b.id == bookId);
-    final b = _books[idx];
-    _books[idx] = Book(
-      id: b.id,
-      userId: b.userId,
-      title: b.title,
-      authors: b.authors,
-      totalPages: b.totalPages,
-      medium: b.medium,
-      status: b.status,
-      createdAt: b.createdAt,
-      updatedAt: b.updatedAt,
-      currentBookmark: b.currentBookmark,
-      hasVirtualCopy: true,
-    );
-    // Snippet-style alignment: end of "ledger filled with names"
-    final full = chapterTexts.join();
-    final anchor = 'ledger filled with names';
-    _cutoff = full.indexOf(anchor) + anchor.length;
-    _copies[bookId] = _buildOverview(bookId);
-  }
-
-  int freeEbookFailuresRemaining = 0;
-
-  @override
-  Future<List<FreeEbookCandidate>> listFreeEbooks(String bookId) async {
-    if (freeEbookFailuresRemaining > 0) {
-      freeEbookFailuresRemaining--;
-      throw Exception('Project Gutenberg search timed out after 25s.');
-    }
-    return freeEbooks;
-  }
-
-  @override
-  Future<VirtualCopyOverview?> getVirtualCopy(String bookId) async =>
-      _copies.containsKey(bookId) ? _buildOverview(bookId) : null;
-
-  @override
-  Future<VirtualCopyOverview> linkVirtualCopyUrl(
-    String bookId,
-    String url, {
-    VirtualCopySourceType sourceType = VirtualCopySourceType.url,
-  }) async {
-    lastLinkedUrl = url;
-    _markLinked(bookId);
-    return _buildOverview(bookId);
-  }
-
-  @override
-  Future<VirtualCopyOverview> uploadVirtualCopy(
-    String bookId, {
-    required String fileName,
-    required List<int> bytes,
-  }) async {
-    _markLinked(bookId);
-    return _buildOverview(bookId);
-  }
-
-  @override
-  Future<void> deleteVirtualCopy(String bookId) async {
-    _copies.remove(bookId);
-  }
-
-  @override
-  Future<VirtualCopyOverview> calibratePdfOffset(
-    String bookId,
-    int offset,
-  ) async => _buildOverview(bookId);
-
-  @override
-  Future<BookmarkAlignmentPreview> nudgeAlignment(
-    String bookId,
-    int direction,
-  ) async {
-    _cutoff = (direction > 0)
-        ? chapterTexts[0].length + chapterTexts[1].length
-        : chapterTexts[0].length;
-    return _buildOverview(bookId).currentAlignment!;
-  }
-
-  @override
-  Future<ChapterContentSlice> getChapterSlice(
-    String bookId,
-    int chapterIndex, {
-    bool readAhead = false,
-  }) async {
-    final ch = _buildOverview(bookId).chapters[chapterIndex];
-    final text = chapterTexts[chapterIndex];
-    final locked = !readAhead && _cutoff <= ch.startCharOffset;
-    final truncated =
-        !readAhead && !locked && _cutoff < ch.endCharOffset;
-    final visible = locked
-        ? ''
-        : truncated
-        ? text.substring(0, _cutoff - ch.startCharOffset)
-        : text;
-    return ChapterContentSlice(
-      chapterIndex: chapterIndex,
-      title: ch.title,
-      visibleText: visible,
-      isTruncatedAtBookmark: locked || truncated,
-      isLockedBeyondBookmark: locked,
-      startCharOffset: ch.startCharOffset,
-      visibleEndCharOffset: ch.startCharOffset + visible.length,
-      fullEndCharOffset: ch.endCharOffset,
-    );
-  }
-}
+import 'support/fake_api_client.dart';
 
 void main() {
   testWidgets(
@@ -522,7 +105,7 @@ void main() {
         currentBookmark: bm,
       );
       final fakeApi = FakeBookBuddyApiClient([mill]);
-      fakeApi._bookmarksByBook[mill.id] = [bm];
+      fakeApi.bookmarksByBook[mill.id] = [bm];
 
       await tester.pumpWidget(
         ProviderScope(
@@ -551,20 +134,14 @@ void main() {
 
       // Virtual copy screen: alignment lands in Chapter 2
       expect(find.byKey(const Key('alignment_card')), findsOneWidget);
-      expect(
-        find.text('Your bookmark lands in Chapter 2'),
-        findsOneWidget,
-      );
+      expect(find.text('Your bookmark lands in Chapter 2'), findsOneWidget);
       expect(find.textContaining('filled with names'), findsWidgets);
 
       // Chapter 2 is truncated exactly at the bookmark
       await tester.tap(find.byKey(const Key('chapter_tile_1')));
       await tester.pumpAndSettle();
       expect(find.byKey(const Key('bookmark_divider')), findsOneWidget);
-      expect(
-        find.text('She found a ledger filled with names'),
-        findsOneWidget,
-      );
+      expect(find.text('She found a ledger filled with names'), findsOneWidget);
       expect(find.textContaining('recognised'), findsNothing);
 
       // Chapter 3 is locked until the reader opts in
@@ -630,17 +207,18 @@ void main() {
   testWidgets('A slow, older search reply never replaces newer results', (
     WidgetTester tester,
   ) async {
-    final fakeApi = FakeBookBuddyApiClient(
-      [],
-      catalogResults: const [
-        DiscoveredBook(title: 'Mathematics for Database Design'),
-        DiscoveredBook(title: 'Mathematical Puzzles'),
-      ],
-    )
-      ..searchDelays['Mathematic'] = const Duration(seconds: 2)
-      ..searchDelays['Mathematics for Database'] = const Duration(
-        milliseconds: 300,
-      );
+    final fakeApi =
+        FakeBookBuddyApiClient(
+            [],
+            catalogResults: const [
+              DiscoveredBook(title: 'Mathematics for Database Design'),
+              DiscoveredBook(title: 'Mathematical Puzzles'),
+            ],
+          )
+          ..searchDelays['Mathematic'] = const Duration(seconds: 2)
+          ..searchDelays['Mathematics for Database'] = const Duration(
+            milliseconds: 300,
+          );
 
     await tester.pumpWidget(
       ProviderScope(
