@@ -1,5 +1,6 @@
 import 'package:book_buddy_shared/book_buddy_shared.dart';
 import 'package:flutter/material.dart';
+import 'package:flutter/rendering.dart';
 import 'package:flutter_riverpod/flutter_riverpod.dart';
 
 import '../../app/book_pages.dart';
@@ -28,6 +29,77 @@ class ChapterReaderScreen extends ConsumerStatefulWidget {
 
 class _ChapterReaderScreenState extends ConsumerState<ChapterReaderScreen> {
   bool _readAhead = false;
+  final _scroll = ScrollController();
+  final _listKey = GlobalKey();
+  final _textKey = GlobalKey();
+
+  @override
+  void dispose() {
+    _scroll.dispose();
+    super.dispose();
+  }
+
+  /// The laid-out chapter text, for finding where a heading sits.
+  RenderEditable? _textBox() {
+    RenderEditable? find(RenderObject? node) {
+      if (node is RenderEditable) return node;
+      RenderEditable? found;
+      node?.visitChildren((child) => found ??= find(child));
+      return found;
+    }
+
+    return find(_textKey.currentContext?.findRenderObject());
+  }
+
+  /// Scroll offset that puts [heading] at the top of the reader, or null
+  /// if the text isn't laid out yet.
+  double? _scrollOffsetOf(ChapterContentSlice slice, ChapterHeading heading) {
+    final text = _textBox();
+    final list = _listKey.currentContext?.findRenderObject();
+    if (text == null || list is! RenderBox || !_scroll.hasClients) {
+      return null;
+    }
+    final caret = text.getLocalRectForCaret(
+      TextPosition(offset: heading.startCharOffset - slice.startCharOffset),
+    );
+    final top = text.localToGlobal(caret.topLeft).dy;
+    final listTop = list.localToGlobal(Offset.zero).dy;
+    return _scroll.offset + top - listTop - 12;
+  }
+
+  /// The section the reader is in: the last heading at or above the top
+  /// of the screen.
+  ChapterHeading? _currentSection(ChapterContentSlice slice) {
+    ChapterHeading? current;
+    for (final h in slice.headings) {
+      final offset = _scrollOffsetOf(slice, h);
+      if (offset == null || offset > _scroll.offset + 24) break;
+      current = h;
+    }
+    return current;
+  }
+
+  Future<void> _showSections(ChapterContentSlice slice) async {
+    final current = _currentSection(slice);
+    final picked = await showModalBottomSheet<ChapterHeading>(
+      context: context,
+      showDragHandle: true,
+      isScrollControlled: true,
+      builder: (ctx) => _SectionList(
+        title: slice.title,
+        headings: slice.headings,
+        current: current,
+      ),
+    );
+    if (picked == null || !mounted) return;
+    final target = _scrollOffsetOf(slice, picked);
+    if (target == null) return;
+    await _scroll.animateTo(
+      target.clamp(0, _scroll.position.maxScrollExtent),
+      duration: const Duration(milliseconds: 350),
+      curve: Curves.easeInOutCubic,
+    );
+  }
 
   Future<void> _enableReadAhead() async {
     final ok = await showDialog<bool>(
@@ -76,35 +148,94 @@ class _ChapterReaderScreenState extends ConsumerState<ChapterReaderScreen> {
       ..sort((a, b) => a.startCharOffset!.compareTo(b.startCharOffset!));
   }
 
+  /// The chapter text as styled runs: section headings in heading type
+  /// (with more room above than below), highlights with their colour.
+  /// The text itself is untouched, so selection offsets still match the
+  /// book's.
   TextSpan _buildSpans(
     ChapterContentSlice slice,
     List<Annotation> highlights,
     TextStyle? style,
     bool dark,
+    TextTheme textTheme,
   ) {
     final text = slice.visibleText;
-    final children = <TextSpan>[];
+    final ranges = <({int start, int end, TextStyle style})>[];
+    void add(int start, int end, TextStyle style) {
+      start = start.clamp(0, text.length);
+      end = end.clamp(start, text.length);
+      if (end > start) ranges.add((start: start, end: end, style: style));
+    }
+
+    for (final h in slice.headings) {
+      final start = h.startCharOffset - slice.startCharOffset;
+      final end = h.endCharOffset - slice.startCharOffset;
+      add(start, end, _headingStyle(h.level, textTheme));
+      // The blank line before a heading is taller, the one after shorter.
+      if (start >= 2 && text[start - 1] == '\n' && text[start - 2] == '\n') {
+        add(start - 1, start, const TextStyle(height: 2.6));
+      }
+      if (end + 1 < text.length &&
+          text[end] == '\n' &&
+          text[end + 1] == '\n') {
+        add(end + 1, end + 2, const TextStyle(height: 0.7));
+      }
+    }
     var cursor = 0;
     for (final h in highlights) {
-      final start = (h.startCharOffset! - slice.startCharOffset).clamp(cursor, text.length);
-      final end = (h.endCharOffset! - slice.startCharOffset).clamp(start, text.length);
+      final start = (h.startCharOffset! - slice.startCharOffset).clamp(
+        cursor,
+        text.length,
+      );
+      final end = (h.endCharOffset! - slice.startCharOffset).clamp(
+        start,
+        text.length,
+      );
       if (end <= start) continue;
-      if (start > cursor) children.add(TextSpan(text: text.substring(cursor, start)));
-      children.add(
-        TextSpan(
-          text: text.substring(start, end),
-          style: TextStyle(
-            backgroundColor: highlightSwatch(
-              h.color ?? HighlightColor.amber,
-              dark: dark,
-            ),
+      add(
+        start,
+        end,
+        TextStyle(
+          backgroundColor: highlightSwatch(
+            h.color ?? HighlightColor.amber,
+            dark: dark,
           ),
         ),
       );
       cursor = end;
     }
-    if (cursor < text.length) children.add(TextSpan(text: text.substring(cursor)));
+
+    // Cut the text wherever a range starts or ends, and give each piece
+    // every style that covers it.
+    final cuts = {0, text.length, for (final r in ranges) ...[r.start, r.end]}
+        .toList()
+      ..sort();
+    final children = <TextSpan>[];
+    for (var k = 0; k + 1 < cuts.length; k++) {
+      final a = cuts[k];
+      final b = cuts[k + 1];
+      if (b <= a) continue;
+      TextStyle? pieceStyle;
+      for (final r in ranges) {
+        if (r.start <= a && r.end >= b) {
+          pieceStyle = pieceStyle?.merge(r.style) ?? r.style;
+        }
+      }
+      children.add(TextSpan(text: text.substring(a, b), style: pieceStyle));
+    }
     return TextSpan(style: style, children: children);
+  }
+
+  static TextStyle _headingStyle(int level, TextTheme textTheme) {
+    final base = switch (level) {
+      1 => textTheme.titleLarge?.copyWith(fontSize: 22),
+      2 => textTheme.titleMedium?.copyWith(fontSize: 19),
+      _ => textTheme.titleSmall?.copyWith(fontSize: 17),
+    };
+    return (base ?? const TextStyle()).copyWith(
+      fontWeight: level == 1 ? FontWeight.w800 : FontWeight.w700,
+      height: 1.3,
+    );
   }
 
   Future<void> _highlightSelection(
@@ -228,6 +359,13 @@ class _ChapterReaderScreenState extends ConsumerState<ChapterReaderScreen> {
       appBar: AppBar(
         title: Text(sliceAsync.valueOrNull?.title ?? 'Chapter'),
         actions: [
+          if (loadedSlice != null && loadedSlice.headings.isNotEmpty)
+            IconButton(
+              key: const Key('jump_to_section'),
+              tooltip: 'Jump to section',
+              onPressed: () => _showSections(loadedSlice),
+              icon: const Icon(Icons.toc_rounded),
+            ),
           if (loadedSlice != null)
             IconButton(
               key: const Key('chapter_notes_button'),
@@ -265,6 +403,8 @@ class _ChapterReaderScreenState extends ConsumerState<ChapterReaderScreen> {
             child: ConstrainedBox(
               constraints: const BoxConstraints(maxWidth: 720),
               child: ListView(
+                key: _listKey,
+                controller: _scroll,
                 padding: const EdgeInsets.fromLTRB(20, 16, 20, 40),
                 children: [
                   Text(
@@ -278,6 +418,7 @@ class _ChapterReaderScreenState extends ConsumerState<ChapterReaderScreen> {
                     _LockedNotice(onReadAhead: _enableReadAhead)
                   else ...[
                     Builder(
+                      key: _textKey,
                       builder: (context) {
                         final highlights = _visibleHighlights(slice, annotations);
                         return SelectableText.rich(
@@ -286,6 +427,7 @@ class _ChapterReaderScreenState extends ConsumerState<ChapterReaderScreen> {
                             highlights,
                             bodyStyle,
                             theme.brightness == Brightness.dark,
+                            theme.textTheme,
                           ),
                           key: const Key('chapter_text'),
                           contextMenuBuilder: (context, editable) {
@@ -427,6 +569,67 @@ class _LockedNotice extends StatelessWidget {
             onPressed: onReadAhead,
             child: const Text('Read ahead anyway'),
           ),
+        ],
+      ),
+    );
+  }
+}
+
+/// The chapter's sections, indented by level, with the one being read
+/// marked. Picking one returns it.
+class _SectionList extends StatelessWidget {
+  const _SectionList({
+    required this.title,
+    required this.headings,
+    required this.current,
+  });
+
+  final String title;
+  final List<ChapterHeading> headings;
+  final ChapterHeading? current;
+
+  @override
+  Widget build(BuildContext context) {
+    final theme = Theme.of(context);
+    final scheme = theme.colorScheme;
+    return DraggableScrollableSheet(
+      expand: false,
+      initialChildSize: 0.6,
+      maxChildSize: 0.9,
+      builder: (context, controller) => ListView(
+        key: const Key('section_list'),
+        controller: controller,
+        padding: const EdgeInsets.only(bottom: 24),
+        children: [
+          Padding(
+            padding: const EdgeInsets.fromLTRB(24, 0, 24, 8),
+            child: Text(
+              title,
+              style: theme.textTheme.titleMedium?.copyWith(
+                fontWeight: FontWeight.w700,
+              ),
+            ),
+          ),
+          for (final h in headings)
+            ListTile(
+              key: Key('section_${h.startCharOffset}'),
+              dense: h.level > 1,
+              selected: identical(h, current) ||
+                  (current != null &&
+                      h.startCharOffset == current!.startCharOffset),
+              selectedTileColor: scheme.secondaryContainer,
+              contentPadding: EdgeInsets.only(
+                left: 24.0 + (h.level - 1) * 20,
+                right: 24,
+              ),
+              title: Text(
+                h.title,
+                style: h.level == 1
+                    ? const TextStyle(fontWeight: FontWeight.w600)
+                    : null,
+              ),
+              onTap: () => Navigator.of(context).pop(h),
+            ),
         ],
       ),
     );

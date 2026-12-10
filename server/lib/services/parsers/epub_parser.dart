@@ -92,7 +92,13 @@ class EpubParser {
           extracted.detectedHeading ??
           'Chapter ${drafts.length + 1}';
 
-      drafts.add(RawChapterDraft(title: title, text: extracted.text));
+      drafts.add(
+        RawChapterDraft(
+          title: title,
+          text: extracted.text,
+          headingHints: extracted.hints,
+        ),
+      );
     }
 
     return ParsedVirtualBook.fromDrafts(VirtualCopyFormat.epub, drafts);

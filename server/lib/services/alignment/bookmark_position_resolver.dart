@@ -180,6 +180,11 @@ class BookmarkPositionResolver {
     int? maxCharOffset,
   }) {
     final text = chapter.extractedText ?? '';
+    // Only headings that are wholly visible (never one past the bookmark).
+    List<ChapterHeading> headingsUpTo(int visibleEnd) => [
+      for (final h in chapter.headings)
+        if (h.endCharOffset <= visibleEnd) h,
+    ];
     if (!spoilerSafe || maxCharOffset == null) {
       return ChapterContentSlice(
         chapterIndex: chapter.chapterIndex,
@@ -190,6 +195,7 @@ class BookmarkPositionResolver {
         startCharOffset: chapter.startCharOffset,
         visibleEndCharOffset: chapter.endCharOffset,
         fullEndCharOffset: chapter.endCharOffset,
+        headings: headingsUpTo(chapter.endCharOffset),
       );
     }
 
@@ -203,6 +209,7 @@ class BookmarkPositionResolver {
         startCharOffset: chapter.startCharOffset,
         visibleEndCharOffset: chapter.startCharOffset,
         fullEndCharOffset: chapter.endCharOffset,
+        headings: headingsUpTo(chapter.startCharOffset),
       );
     }
 
@@ -220,6 +227,7 @@ class BookmarkPositionResolver {
         startCharOffset: chapter.startCharOffset,
         visibleEndCharOffset: chapter.startCharOffset + keepLen,
         fullEndCharOffset: chapter.endCharOffset,
+        headings: headingsUpTo(chapter.startCharOffset + keepLen),
       );
     }
 
@@ -232,6 +240,7 @@ class BookmarkPositionResolver {
       startCharOffset: chapter.startCharOffset,
       visibleEndCharOffset: chapter.endCharOffset,
       fullEndCharOffset: chapter.endCharOffset,
+      headings: headingsUpTo(chapter.endCharOffset),
     );
   }
 

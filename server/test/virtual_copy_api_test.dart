@@ -509,4 +509,62 @@ void main() {
     final stillThere = await send('GET', '/api/books/${book.id}/virtual-copy');
     expect(stillThere.status, 200);
   });
+
+  test('chapters carry their section headings, and older imports get '
+      'them filled in', () async {
+    final book = await createBook(totalPages: 30);
+    final up = await send(
+      'POST',
+      '/api/books/${book.id}/virtual-copy/upload?fileName=sections.html',
+      rawBody: utf8.encode('''
+<html><body>
+<h2>Chapter I. The Letter</h2>
+<p>${'The letter arrived on a grey morning. ' * 6}</p>
+<h3>The Envelope</h3>
+<p>It was sealed with wax.</p>
+<h4>The Seal</h4>
+<p>A crest of two herons.</p>
+<h2>Chapter II. The Ledger</h2>
+<p>${'The ledger was kept in the mill office. ' * 6}</p>
+</body></html>'''),
+    );
+    expect(up.status, 201, reason: up.json.toString());
+
+    Future<List<ChapterHeading>> headings() async {
+      final res = await send(
+        'GET',
+        '/api/books/${book.id}/chapters/0?readAhead=true',
+      );
+      final slice = ChapterContentSlice.fromJson(
+        res.json['chapter'] as Map<String, dynamic>,
+      );
+      for (final h in slice.headings) {
+        expect(
+          slice.visibleText.substring(
+            h.startCharOffset - slice.startCharOffset,
+            h.endCharOffset - slice.startCharOffset,
+          ),
+          h.title,
+        );
+      }
+      return slice.headings;
+    }
+
+    expect((await headings()).map((h) => (h.title, h.level)), [
+      ('The Envelope', 1),
+      ('The Seal', 2),
+    ]);
+
+    // As if imported before headings existed: the startup backfill
+    // re-reads the stored file and fills them in.
+    await db.pool.execute(
+      Sql.named(
+        'UPDATE virtual_chapters SET headings = NULL WHERE user_id = @u::uuid',
+      ),
+      parameters: {'u': tenantAId},
+    );
+    expect(await headings(), isEmpty);
+    await HeadingBackfill(db, onlyUserId: tenantAId, log: (_) {}).run();
+    expect((await headings()).map((h) => h.title), ['The Envelope', 'The Seal']);
+  });
 }

@@ -4,6 +4,7 @@ import 'dart:io';
 import 'package:book_buddy_shared/book_buddy_shared.dart';
 
 import 'parsed_book_models.dart';
+import 'heading_locator.dart';
 import 'pdf_layout.dart';
 import 'poppler_pdf_extractor.dart';
 
@@ -47,6 +48,13 @@ class PdfParser {
     final pageCount = pages.length;
 
     final starts = chapterStartsFromOutline(outline, pageCount);
+    // Bookmarks that go below chapter level list the sections; otherwise
+    // fall back to lines set in larger type.
+    final nestedOutline = outline.any((o) => o.children.isNotEmpty);
+    List<HeadingHint> hintsFor(String title, int first, int last) =>
+        nestedOutline
+        ? sectionHintsFromOutline(outline, title, first, last)
+        : sectionHintsFromType(cleaner.largeLinesForPages(first, last), title);
     List<RawChapterDraft> drafts;
     if (starts.length >= 2) {
       drafts = [];
@@ -69,6 +77,7 @@ class PdfParser {
             text: cleaner.textForPages(first, last),
             startPdfPage: first,
             endPdfPage: last,
+            headingHints: hintsFor(starts[i].title, first, last),
           ),
         );
       }
@@ -82,7 +91,24 @@ class PdfParser {
           'No selectable text found in PDF (scanned image-only PDFs require OCR).',
         );
       }
-      drafts = _groupPagesIntoChapters(pageTexts);
+      drafts = [
+        for (final d in _groupPagesIntoChapters(pageTexts))
+          RawChapterDraft(
+            title: d.title,
+            text: d.text,
+            startPdfPage: d.startPdfPage,
+            endPdfPage: d.endPdfPage,
+            headingHints: d.startPdfPage == null
+                ? const []
+                : sectionHintsFromType(
+                    cleaner.largeLinesForPages(
+                      d.startPdfPage!,
+                      d.endPdfPage ?? d.startPdfPage!,
+                    ),
+                    d.title,
+                  ),
+          ),
+      ];
     }
 
     if (drafts.every((d) => d.text.trim().isEmpty)) {
@@ -91,6 +117,69 @@ class PdfParser {
       );
     }
     return ParsedVirtualBook.fromDrafts(VirtualCopyFormat.pdf, drafts);
+  }
+
+  /// Section headings for the chapter that starts at the outline entry
+  /// [chapterTitle]: that entry's descendants on pages [first]..[last],
+  /// one level per depth below it. Entries that are chapters themselves
+  /// (a part split into chapters) fall outside the page range.
+  static List<HeadingHint> sectionHintsFromOutline(
+    List<PdfOutlineItem> outline,
+    String chapterTitle,
+    int first,
+    int last,
+  ) {
+    final flat = <({PdfOutlineItem item, int depth})>[];
+    void flatten(List<PdfOutlineItem> items, int depth) {
+      for (final item in items) {
+        flat.add((item: item, depth: depth));
+        flatten(item.children, depth + 1);
+      }
+    }
+
+    flatten(outline, 0);
+    final at = flat.indexWhere(
+      (e) => e.item.title == chapterTitle && e.item.page == first,
+    );
+    if (at < 0) return const [];
+    final depth = flat[at].depth;
+    final hints = <HeadingHint>[];
+    for (var i = at + 1; i < flat.length && flat[i].depth > depth; i++) {
+      final e = flat[i];
+      // A sub-entry on the chapter's opening page that is the chapter
+      // (e.g. a part whose first chapter shares its page) isn't a section.
+      if (e.item.page < first || e.item.page > last) continue;
+      if (e.item.page == first && e.item.children.isNotEmpty) continue;
+      hints.add(HeadingHint(e.item.title, e.depth - depth));
+    }
+    return hints;
+  }
+
+  static final RegExp _notASection = RegExp(
+    r'^(?:chapter|part|appendix)\b|^[\divxlcdm.\s]+$',
+    caseSensitive: false,
+  );
+
+  /// Section headings from lines set in larger type, for PDFs without
+  /// section bookmarks. The chapter's own title (and "Chapter 3" labels)
+  /// are left out; the largest remaining size is level 1, the rest level 2.
+  static List<HeadingHint> sectionHintsFromType(
+    List<({String text, double size})> lines,
+    String chapterTitle,
+  ) {
+    final titleKey = headingKey(chapterTitle);
+    final kept = [
+      for (final l in lines)
+        if (!_notASection.hasMatch(l.text.trim()) &&
+            headingKey(l.text).isNotEmpty &&
+            !titleKey.contains(headingKey(l.text)))
+          l,
+    ];
+    if (kept.isEmpty) return const [];
+    final largest = kept.map((l) => l.size).reduce((a, b) => a > b ? a : b);
+    return [
+      for (final l in kept) HeadingHint(l.text, l.size >= largest - 0.5 ? 1 : 2),
+    ];
   }
 
   /// Picks chapter-level outline entries: top-level items, except that a
