@@ -799,4 +799,140 @@ class FakeBookBuddyApiClient implements BookBuddyApiClient {
     assert(list.isNotEmpty);
     return summary;
   }
+
+  // --- Retention trivia (Milestone 7) ----------------------------------------
+
+  final Map<String, List<TriviaSession>> triviaByBook = {};
+  final List<({String bookId, TriviaMode mode})> triviaRequests = [];
+
+  /// (status, code, message) to fail quiz generation with.
+  (int, String, String)? triviaError;
+
+  /// Correct option per question order; defaults to 1.
+  List<int> triviaAnswers = const [1, 2, 0];
+
+  final Map<String, TriviaSession> _triviaFull = {};
+
+  @override
+  Future<List<TriviaSession>> listTrivia(String bookId) async =>
+      List.of(triviaByBook[bookId] ?? const []);
+
+  @override
+  Future<TriviaSession> generateTrivia(String bookId, TriviaMode mode) async {
+    triviaRequests.add((bookId: bookId, mode: mode));
+    final error = triviaError;
+    if (error != null) {
+      final options = RequestOptions(path: '/api/books/$bookId/trivia');
+      throw DioException(
+        requestOptions: options,
+        type: DioExceptionType.badResponse,
+        response: Response(
+          requestOptions: options,
+          statusCode: error.$1,
+          data: {'error': error.$3, 'code': error.$2},
+        ),
+      );
+    }
+    final id = 'quiz-${triviaRequests.length}';
+    final full = TriviaSession(
+      id: id,
+      userId: UserAccount.localOwnerId,
+      bookId: bookId,
+      mode: mode,
+      fromPage: mode == TriviaMode.preShelf ? 30 : 1,
+      toPage: 70,
+      totalQuestions: triviaAnswers.length,
+      correctCount: 0,
+      createdAt: DateTime.utc(2026, 12, 10, 3),
+      questions: [
+        for (var i = 0; i < triviaAnswers.length; i++)
+          TriviaQuestion(
+            id: '$id-q$i',
+            sessionId: id,
+            questionOrder: i,
+            questionText: 'Question ${i + 1}: what did Mara find?',
+            options: ['Option A$i', 'Option B$i', 'Option C$i', 'Option D$i'],
+            correctOptionIndex: triviaAnswers[i],
+            explanation: 'Because the text says so ($i).',
+            chapterLabel: 'Chapter 2. The Ledger',
+          ),
+      ],
+    );
+    _triviaFull[id] = full;
+    triviaByBook.putIfAbsent(bookId, () => []).insert(0, _hidden(full));
+    return _hidden(full);
+  }
+
+  @override
+  Future<TriviaSession> answerTrivia(
+    String sessionId,
+    String questionId,
+    int selectedOptionIndex,
+  ) async {
+    final full = _triviaFull[sessionId]!;
+    final questions = [
+      for (final q in full.questions)
+        q.id == questionId && q.selectedOptionIndex == null
+            ? TriviaQuestion(
+                id: q.id,
+                sessionId: q.sessionId,
+                questionOrder: q.questionOrder,
+                questionText: q.questionText,
+                options: q.options,
+                correctOptionIndex: q.correctOptionIndex,
+                selectedOptionIndex: selectedOptionIndex,
+                explanation: q.explanation,
+                chapterLabel: q.chapterLabel,
+              )
+            : q,
+    ];
+    final answered = questions.where((q) => q.isAnswered).length;
+    final updated = TriviaSession(
+      id: full.id,
+      userId: full.userId,
+      bookId: full.bookId,
+      mode: full.mode,
+      fromPage: full.fromPage,
+      toPage: full.toPage,
+      totalQuestions: full.totalQuestions,
+      correctCount: questions.where((q) => q.isCorrect).length,
+      completedAt: answered == questions.length
+          ? DateTime.utc(2026, 12, 10, 4)
+          : null,
+      createdAt: full.createdAt,
+      questions: questions,
+    );
+    _triviaFull[sessionId] = updated;
+    final list = triviaByBook[full.bookId]!;
+    list[list.indexWhere((s) => s.id == sessionId)] = _hidden(updated);
+    return _hidden(updated);
+  }
+
+  /// What the server returns: answers hidden until answered.
+  TriviaSession _hidden(TriviaSession s) => TriviaSession(
+    id: s.id,
+    userId: s.userId,
+    bookId: s.bookId,
+    mode: s.mode,
+    fromPage: s.fromPage,
+    toPage: s.toPage,
+    totalQuestions: s.totalQuestions,
+    correctCount: s.correctCount,
+    completedAt: s.completedAt,
+    createdAt: s.createdAt,
+    questions: [
+      for (final q in s.questions)
+        TriviaQuestion(
+          id: q.id,
+          sessionId: q.sessionId,
+          questionOrder: q.questionOrder,
+          questionText: q.questionText,
+          options: q.options,
+          correctOptionIndex: q.isAnswered ? q.correctOptionIndex : null,
+          selectedOptionIndex: q.selectedOptionIndex,
+          explanation: q.isAnswered ? q.explanation : null,
+          chapterLabel: q.chapterLabel,
+        ),
+    ],
+  );
 }

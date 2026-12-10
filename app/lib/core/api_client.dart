@@ -136,6 +136,16 @@ abstract interface class BookBuddyApiClient {
     SummaryScope scope, {
     bool refresh = false,
   });
+
+  // Retention trivia (Milestone 7)
+  /// Past quizzes for a book, newest first, without questions.
+  Future<List<TriviaSession>> listTrivia(String bookId);
+  Future<TriviaSession> generateTrivia(String bookId, TriviaMode mode);
+  Future<TriviaSession> answerTrivia(
+    String sessionId,
+    String questionId,
+    int selectedOptionIndex,
+  );
 }
 
 /// Result of "Add to Bookshelf" on a cited external book.
@@ -298,6 +308,11 @@ final summariesProvider = FutureProvider.family<List<Summary>, String>((
 ) {
   return ref.watch(apiClientProvider).listSummaries(bookId);
 });
+
+final triviaHistoryProvider =
+    FutureProvider.family<List<TriviaSession>, String>((ref, bookId) {
+      return ref.watch(apiClientProvider).listTrivia(bookId);
+    });
 
 final bookmarkHistoryProvider =
     FutureProvider.family<List<Bookmark>, String>((ref, bookId) {
@@ -733,6 +748,42 @@ class DioBookBuddyApiClient implements BookBuddyApiClient {
       options: Options(receiveTimeout: const Duration(minutes: 6)),
     );
     return Summary.fromJson(res.data!['summary'] as Map<String, dynamic>);
+  }
+
+  @override
+  Future<List<TriviaSession>> listTrivia(String bookId) async {
+    final res = await _dio.get<Map<String, dynamic>>(
+      '/api/books/$bookId/trivia',
+    );
+    return (res.data!['sessions'] as List<dynamic>)
+        .map((e) => TriviaSession.fromJson(e as Map<String, dynamic>))
+        .toList();
+  }
+
+  @override
+  Future<TriviaSession> generateTrivia(String bookId, TriviaMode mode) async {
+    final res = await _dio.post<Map<String, dynamic>>(
+      '/api/books/$bookId/trivia',
+      data: {'mode': mode.wireValue},
+      options: Options(receiveTimeout: const Duration(minutes: 3)),
+    );
+    return TriviaSession.fromJson(res.data!['session'] as Map<String, dynamic>);
+  }
+
+  @override
+  Future<TriviaSession> answerTrivia(
+    String sessionId,
+    String questionId,
+    int selectedOptionIndex,
+  ) async {
+    final res = await _dio.post<Map<String, dynamic>>(
+      '/api/trivia/$sessionId/answers',
+      data: {
+        'questionId': questionId,
+        'selectedOptionIndex': selectedOptionIndex,
+      },
+    );
+    return TriviaSession.fromJson(res.data!['session'] as Map<String, dynamic>);
   }
 
   @override

@@ -1,3 +1,4 @@
+import 'package:book_buddy_shared/book_buddy_shared.dart';
 import 'package:flutter_riverpod/flutter_riverpod.dart';
 import 'package:go_router/go_router.dart';
 
@@ -8,6 +9,7 @@ import '../features/notebook/notebook_screen.dart';
 import '../features/reading_hub/reading_hub_screen.dart';
 import '../features/settings/settings_screen.dart';
 import '../features/summaries/summaries_screen.dart';
+import '../features/trivia/trivia_screen.dart';
 import '../features/virtual_copy/chapter_reader_screen.dart';
 import '../features/virtual_copy/virtual_copy_screen.dart';
 
@@ -53,6 +55,15 @@ final appRouterProvider = Provider<GoRouter>((ref) {
                 'last-session' => 2,
                 _ => 0,
               },
+            ),
+          ),
+          GoRoute(
+            path: 'trivia',
+            builder: (context, state) => TriviaScreen(
+              bookId: state.pathParameters['bookId']!,
+              mode: state.uri.queryParameters['mode'] == 'cool-down'
+                  ? TriviaMode.preShelf
+                  : TriviaMode.preResume,
             ),
           ),
           GoRoute(
