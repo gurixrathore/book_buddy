@@ -5,8 +5,10 @@ import 'package:book_buddy_shared/book_buddy_shared.dart';
 
 import 'parsed_book_models.dart';
 import 'heading_locator.dart';
+import 'image_locator.dart';
 import 'pdf_layout.dart';
 import 'poppler_pdf_extractor.dart';
+import 'style_locator.dart';
 
 /// PDF → chapters.
 ///
@@ -36,14 +38,22 @@ class PdfParser {
       return parseBytesWithoutPoppler(bytes);
     }
     final extracted = await poppler.extract(bytes);
-    return fromLayout(extracted.pages, extracted.outline);
+    return fromLayout(
+      extracted.pages,
+      extracted.outline,
+      styledPages: extracted.styledPages,
+    );
   }
 
   /// Builds chapters from Poppler page layouts and (optional) outline.
+  ///
+  /// [styledPages] holds each page's words with their fonts' styles, used
+  /// to recover bold, italic and code text.
   static ParsedVirtualBook fromLayout(
     List<PdfPageLayout> pages,
-    List<PdfOutlineItem> outline,
-  ) {
+    List<PdfOutlineItem> outline, {
+    List<List<StyledWord>> styledPages = const [],
+  }) {
     final cleaner = PdfLayoutCleaner(pages);
     final pageCount = pages.length;
 
@@ -53,8 +63,23 @@ class PdfParser {
     final nestedOutline = outline.any((o) => o.children.isNotEmpty);
     List<HeadingHint> hintsFor(String title, int first, int last) =>
         nestedOutline
-        ? sectionHintsFromOutline(outline, title, first, last)
+        ? sectionHintsFromOutline(
+            outline,
+            title,
+            first,
+            last,
+            chapterStarts: {
+              for (final s in starts) (title: s.title, page: s.page),
+            },
+          )
         : sectionHintsFromType(cleaner.largeLinesForPages(first, last), title);
+    List<ImageHint> imagesFor(int first, int last) => [
+      for (final f in cleaner.figuresForPages(first, last)) f.toHint(),
+    ];
+    List<StyledWord> wordsFor(int first, int last) => [
+      for (var p = first; p <= last && p <= styledPages.length; p++)
+        ...styledPages[p - 1],
+    ];
     List<RawChapterDraft> drafts;
     if (starts.length >= 2) {
       drafts = [];
@@ -65,6 +90,8 @@ class PdfParser {
             text: cleaner.textForPages(1, starts.first.page - 1),
             startPdfPage: 1,
             endPdfPage: starts.first.page - 1,
+            imageHints: imagesFor(1, starts.first.page - 1),
+            styleWords: wordsFor(1, starts.first.page - 1),
           ),
         );
       }
@@ -78,6 +105,8 @@ class PdfParser {
             startPdfPage: first,
             endPdfPage: last,
             headingHints: hintsFor(starts[i].title, first, last),
+            imageHints: imagesFor(first, last),
+            styleWords: wordsFor(first, last),
           ),
         );
       }
@@ -98,6 +127,12 @@ class PdfParser {
             text: d.text,
             startPdfPage: d.startPdfPage,
             endPdfPage: d.endPdfPage,
+            imageHints: d.startPdfPage == null
+                ? const []
+                : imagesFor(d.startPdfPage!, d.endPdfPage ?? d.startPdfPage!),
+            styleWords: d.startPdfPage == null
+                ? const []
+                : wordsFor(d.startPdfPage!, d.endPdfPage ?? d.startPdfPage!),
             headingHints: d.startPdfPage == null
                 ? const []
                 : sectionHintsFromType(
@@ -127,8 +162,9 @@ class PdfParser {
     List<PdfOutlineItem> outline,
     String chapterTitle,
     int first,
-    int last,
-  ) {
+    int last, {
+    Set<({String title, int page})> chapterStarts = const {},
+  }) {
     final flat = <({PdfOutlineItem item, int depth})>[];
     void flatten(List<PdfOutlineItem> items, int depth) {
       for (final item in items) {
@@ -146,10 +182,12 @@ class PdfParser {
     final hints = <HeadingHint>[];
     for (var i = at + 1; i < flat.length && flat[i].depth > depth; i++) {
       final e = flat[i];
-      // A sub-entry on the chapter's opening page that is the chapter
-      // (e.g. a part whose first chapter shares its page) isn't a section.
       if (e.item.page < first || e.item.page > last) continue;
-      if (e.item.page == first && e.item.children.isNotEmpty) continue;
+      // A sub-entry that starts a chapter itself (e.g. a part's first
+      // chapter, sharing the part's page) isn't a section.
+      if (chapterStarts.contains((title: e.item.title, page: e.item.page))) {
+        continue;
+      }
       hints.add(HeadingHint(e.item.title, e.depth - depth));
     }
     return hints;
@@ -176,9 +214,17 @@ class PdfParser {
           l,
     ];
     if (kept.isEmpty) return const [];
-    final largest = kept.map((l) => l.size).reduce((a, b) => a > b ? a : b);
+    // One level per distinct type size, largest first (sizes within half a
+    // point are the same size).
+    final sizes = <double>[];
+    for (final size in kept.map((l) => l.size).toList()..sort((a, b) => b.compareTo(a))) {
+      if (sizes.isEmpty || sizes.last - size > 0.5) sizes.add(size);
+    }
+    int level(double size) =>
+        sizes.indexWhere((s) => (s - size).abs() <= 0.5) + 1;
     return [
-      for (final l in kept) HeadingHint(l.text, l.size >= largest - 0.5 ? 1 : 2),
+      for (final l in kept)
+        HeadingHint(l.text, level(l.size).clamp(1, maxHeadingLevel)),
     ];
   }
 

@@ -6,7 +6,9 @@ import 'package:postgres/postgres.dart';
 
 import '../auth/tenant_context.dart';
 import '../services/alignment/bookmark_position_resolver.dart';
+import '../services/parsers/image_locator.dart';
 import '../services/parsers/parsed_book_models.dart';
+import '../services/parsers/style_locator.dart';
 import 'database.dart';
 
 class VirtualCopyRepository {
@@ -98,7 +100,9 @@ class VirtualCopyRepository {
               start_pdf_page,
               end_pdf_page,
               extracted_text,
-              headings
+              headings,
+              images,
+              styles
             ) VALUES (
               @userId::uuid,
               @copyId::uuid,
@@ -110,7 +114,9 @@ class VirtualCopyRepository {
               @startPdfPage,
               @endPdfPage,
               @extractedText,
-              @headings::jsonb
+              @headings::jsonb,
+              @images::jsonb,
+              @styles::jsonb
             )
           '''),
           parameters: {
@@ -125,6 +131,8 @@ class VirtualCopyRepository {
             'endPdfPage': ch.endPdfPage,
             'extractedText': ch.extractedText,
             'headings': jsonEncode([for (final h in ch.headings) h.toJson()]),
+            'images': jsonEncode([for (final i in ch.images) i.toJson()]),
+            'styles': jsonEncode([for (final r in ch.styles) r.toJson()]),
           },
         );
       }
@@ -291,7 +299,9 @@ class VirtualCopyRepository {
             vc_ch.end_pdf_page,
             vc_ch.extracted_text,
             vc_ch.cached_full_summary,
-            vc_ch.headings
+            vc_ch.headings,
+            vc_ch.images,
+            vc_ch.styles
           FROM virtual_chapters vc_ch
           JOIN virtual_copies vc ON vc.id = vc_ch.virtual_copy_id
           WHERE vc.user_id = @userId::uuid
@@ -326,7 +336,9 @@ class VirtualCopyRepository {
             vc_ch.end_pdf_page,
             vc_ch.extracted_text,
             vc_ch.cached_full_summary,
-            vc_ch.headings
+            vc_ch.headings,
+            vc_ch.images,
+            vc_ch.styles
           FROM virtual_chapters vc_ch
           JOIN virtual_copies vc ON vc.id = vc_ch.virtual_copy_id
           WHERE vc.user_id = @userId::uuid
@@ -611,7 +623,90 @@ class VirtualCopyRepository {
       extractedText: includeText ? m['extracted_text'] as String? : null,
       cachedFullSummary: m['cached_full_summary'] as String?,
       headings: _headingsFrom(m['headings'], m['start_char_offset'] as int),
+      images: m.containsKey('images')
+          ? _imagesFrom(m['images'], m['start_char_offset'] as int)
+          : const [],
+      styles: m.containsKey('styles')
+          ? _stylesFrom(m['styles'], m['start_char_offset'] as int)
+          : const [],
     );
+  }
+
+  /// Stored chapter-relative styling → book-wide [TextStyleRun]s.
+  static List<TextStyleRun> _stylesFrom(Object? raw, int chapterStart) {
+    final list = raw is String ? jsonDecode(raw) : raw;
+    if (list is! List) return const [];
+    return [
+      for (final r in list)
+        if (LocatedStyle.fromJson((r as Map).cast<String, dynamic>())
+            case final s?)
+          TextStyleRun(
+            kind: s.kind,
+            startCharOffset: chapterStart + s.start,
+            endCharOffset: chapterStart + s.end,
+          ),
+    ];
+  }
+
+  /// Stored chapter-relative images → book-wide [ChapterImage]s.
+  static List<ChapterImage> _imagesFrom(Object? raw, int chapterStart) {
+    final list = raw is String ? jsonDecode(raw) : raw;
+    if (list is! List) return const [];
+    final images = <ChapterImage>[];
+    for (var i = 0; i < list.length; i++) {
+      final image = LocatedImage.fromJson(
+        (list[i] as Map).cast<String, dynamic>(),
+      );
+      images.add(
+        ChapterImage(
+          index: i,
+          startCharOffset: chapterStart + image.offset,
+          width: image.width,
+          height: image.height,
+          alt: image.alt,
+        ),
+      );
+    }
+    return images;
+  }
+
+  /// Where picture [imageIndex] of a chapter comes from, with the book
+  /// file it's taken from; null if there's no such picture.
+  Future<({LocatedImage image, String? storedFilePath})?> getChapterImage(
+    TenantContext tenant,
+    String bookId,
+    int chapterIndex,
+    int imageIndex,
+  ) {
+    return _db.withTenantTx(tenant, (tx) async {
+      final rows = await tx.execute(
+        Sql.named('''
+          SELECT vc_ch.images, vc.stored_file_path
+          FROM virtual_chapters vc_ch
+          JOIN virtual_copies vc ON vc.id = vc_ch.virtual_copy_id
+          WHERE vc.user_id = @userId::uuid
+            AND vc.book_id = @bookId::uuid
+            AND vc_ch.chapter_index = @chapterIndex
+        '''),
+        parameters: {
+          'userId': tenant.userId,
+          'bookId': bookId,
+          'chapterIndex': chapterIndex,
+        },
+      );
+      if (rows.isEmpty) return null;
+      final raw = rows.first[0];
+      final list = raw is String ? jsonDecode(raw) : raw;
+      if (list is! List || imageIndex < 0 || imageIndex >= list.length) {
+        return null;
+      }
+      return (
+        image: LocatedImage.fromJson(
+          (list[imageIndex] as Map).cast<String, dynamic>(),
+        ),
+        storedFilePath: rows.first[1] as String?,
+      );
+    });
   }
 
   /// Stored chapter-relative headings → book-wide [ChapterHeading]s.

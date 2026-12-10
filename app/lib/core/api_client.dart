@@ -73,6 +73,9 @@ abstract interface class BookBuddyApiClient {
   Future<void> deleteBookmark(String bookId, String bookmarkId);
   String? resolveBookCoverUrl(Book book);
 
+  /// Where picture [imageIndex] of a chapter is served.
+  String chapterImageUrl(String bookId, int chapterIndex, int imageIndex);
+
   // Virtual copies (Milestone 4)
   Future<List<FreeEbookCandidate>> listFreeEbooks(String bookId);
 
@@ -827,5 +830,13 @@ class DioBookBuddyApiClient implements BookBuddyApiClient {
         ? baseUrl.substring(0, baseUrl.length - 1)
         : baseUrl;
     return '$cleanBase/api/books/${book.id}/cover';
+  }
+
+  @override
+  String chapterImageUrl(String bookId, int chapterIndex, int imageIndex) {
+    final cleanBase = baseUrl.endsWith('/')
+        ? baseUrl.substring(0, baseUrl.length - 1)
+        : baseUrl;
+    return '$cleanBase/api/books/$bookId/chapters/$chapterIndex/images/$imageIndex';
   }
 }

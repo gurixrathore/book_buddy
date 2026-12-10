@@ -185,6 +185,26 @@ class BookmarkPositionResolver {
       for (final h in chapter.headings)
         if (h.endCharOffset <= visibleEnd) h,
     ];
+    // A picture at the very end of the chapter shows once all of the
+    // chapter does.
+    List<ChapterImage> imagesUpTo(int visibleEnd) => [
+      for (final i in chapter.images)
+        if (i.startCharOffset < visibleEnd ||
+            visibleEnd == chapter.endCharOffset)
+          i,
+    ];
+    // Styling clipped to the visible text.
+    List<TextStyleRun> stylesUpTo(int visibleEnd) => [
+      for (final r in chapter.styles)
+        if (r.startCharOffset < visibleEnd)
+          r.endCharOffset <= visibleEnd
+              ? r
+              : TextStyleRun(
+                  kind: r.kind,
+                  startCharOffset: r.startCharOffset,
+                  endCharOffset: visibleEnd,
+                ),
+    ];
     if (!spoilerSafe || maxCharOffset == null) {
       return ChapterContentSlice(
         chapterIndex: chapter.chapterIndex,
@@ -196,6 +216,8 @@ class BookmarkPositionResolver {
         visibleEndCharOffset: chapter.endCharOffset,
         fullEndCharOffset: chapter.endCharOffset,
         headings: headingsUpTo(chapter.endCharOffset),
+        images: imagesUpTo(chapter.endCharOffset),
+        styles: stylesUpTo(chapter.endCharOffset),
       );
     }
 
@@ -210,6 +232,8 @@ class BookmarkPositionResolver {
         visibleEndCharOffset: chapter.startCharOffset,
         fullEndCharOffset: chapter.endCharOffset,
         headings: headingsUpTo(chapter.startCharOffset),
+        images: imagesUpTo(chapter.startCharOffset),
+        styles: stylesUpTo(chapter.startCharOffset),
       );
     }
 
@@ -228,6 +252,8 @@ class BookmarkPositionResolver {
         visibleEndCharOffset: chapter.startCharOffset + keepLen,
         fullEndCharOffset: chapter.endCharOffset,
         headings: headingsUpTo(chapter.startCharOffset + keepLen),
+        images: imagesUpTo(chapter.startCharOffset + keepLen),
+        styles: stylesUpTo(chapter.startCharOffset + keepLen),
       );
     }
 
@@ -241,6 +267,8 @@ class BookmarkPositionResolver {
       visibleEndCharOffset: chapter.endCharOffset,
       fullEndCharOffset: chapter.endCharOffset,
       headings: headingsUpTo(chapter.endCharOffset),
+      images: imagesUpTo(chapter.endCharOffset),
+      styles: stylesUpTo(chapter.endCharOffset),
     );
   }
 

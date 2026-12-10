@@ -1,6 +1,8 @@
 import 'package:book_buddy_shared/book_buddy_shared.dart';
 
 import 'heading_locator.dart';
+import 'image_locator.dart';
+import 'style_locator.dart';
 
 class RawChapterDraft {
   const RawChapterDraft({
@@ -9,6 +11,9 @@ class RawChapterDraft {
     this.startPdfPage,
     this.endPdfPage,
     this.headingHints = const [],
+    this.imageHints = const [],
+    this.styleMarks = const [],
+    this.styleWords = const [],
   });
 
   final String title;
@@ -18,6 +23,17 @@ class RawChapterDraft {
 
   /// Section headings inside the chapter, in reading order.
   final List<HeadingHint> headingHints;
+
+  /// Images, in reading order; [text] holds an [imageMarker] where each
+  /// one goes.
+  final List<ImageHint> imageHints;
+
+  /// Styled text, counted in non-space characters of [text] (HTML/EPUB).
+  final List<StyleMark> styleMarks;
+
+  /// The chapter's words with their fonts' styles, to be matched to the
+  /// cleaned text (PDF).
+  final List<StyledWord> styleWords;
 }
 
 class ParsedChapterRecord {
@@ -31,6 +47,8 @@ class ParsedChapterRecord {
     this.startPdfPage,
     this.endPdfPage,
     this.headings = const [],
+    this.images = const [],
+    this.styles = const [],
   });
 
   final int chapterIndex;
@@ -44,6 +62,12 @@ class ParsedChapterRecord {
 
   /// Section headings, with offsets relative to [extractedText].
   final List<LocatedHeading> headings;
+
+  /// Images, with offsets relative to [extractedText].
+  final List<LocatedImage> images;
+
+  /// Bold, italic, underlined and code text, relative to [extractedText].
+  final List<LocatedStyle> styles;
 }
 
 class ParsedVirtualBook {
@@ -70,7 +94,12 @@ class ParsedVirtualBook {
     var totalWords = 0;
 
     for (final draft in drafts) {
-      final cleaned = normalizeExtractedText(draft.text);
+      final placed = placeImages(
+        draft.text,
+        draft.imageHints,
+        normalizeExtractedText,
+      );
+      final cleaned = placed.text;
       if (cleaned.isEmpty) continue;
 
       final words = countWords(cleaned);
@@ -91,6 +120,11 @@ class ParsedVirtualBook {
           startPdfPage: draft.startPdfPage,
           endPdfPage: draft.endPdfPage,
           headings: locateHeadings(cleaned, draft.headingHints),
+          images: placed.images,
+          styles: mergeStyles(cleaned, [
+            ...placeStyleMarks(cleaned, draft.styleMarks),
+            ...alignStyledWords(cleaned, draft.styleWords),
+          ]),
         ),
       );
 

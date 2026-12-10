@@ -196,7 +196,7 @@ void main() {
     final stored =
         '${'The letter arrived on a grey morning. ' * 6}\n\n\n'
         '  The Envelope\n\nIt was sealed.';
-    final found = HeadingBackfill.headingsForStoredChapter(
+    final found = ChapterBackfill.headingsForStoredChapter(
       parsed,
       index: 0,
       title: 'Chapter I. The Letter',
@@ -206,7 +206,7 @@ void main() {
     expect(stored.substring(found.single.start, found.single.end),
         'The Envelope');
     expect(
-      HeadingBackfill.headingsForStoredChapter(
+      ChapterBackfill.headingsForStoredChapter(
         parsed,
         index: 0,
         title: 'Some other chapter',
@@ -255,5 +255,98 @@ void main() {
     expect(full.headings, hasLength(2));
     expect(ChapterContentSlice.fromJson(full.toJson()).headings.last.title,
         'Second Section');
+  });
+
+  group('deeper headings and lists', () {
+    test('EPUB sub-sub-sections keep their levels', () {
+      final out = TxtHtmlParser.extractXhtmlChapterText('''
+<html><body><h1>Chapter</h1><p>Intro.</p>
+<h2>Section</h2><p>a</p><h3>Sub</h3><p>b</p><h4>Sub-sub</h4><p>c</p>
+<h5>Deeper</h5><p>d</p><h6>Deepest</h6><p>e</p></body></html>''');
+      expect(out.hints.map((h) => (h.text, h.level)), [
+        ('Section', 1),
+        ('Sub', 2),
+        ('Sub-sub', 3),
+        ('Deeper', 4),
+        ('Deepest', 4),
+      ]);
+    });
+
+    test('PDF type sizes give one level each, largest first', () {
+      final hints = PdfParser.sectionHintsFromType(const [
+        (text: 'Big Section', size: 22.7),
+        (text: 'Middle Part', size: 18.9),
+        (text: 'Small Part', size: 16.1),
+        (text: 'Another Big', size: 22.5),
+      ], 'Chapter 1. Things');
+      expect(hints.map((h) => (h.text, h.level)), [
+        ('Big Section', 1),
+        ('Middle Part', 2),
+        ('Small Part', 3),
+        ('Another Big', 1),
+      ]);
+    });
+
+    test('PDF bookmarks three levels below the chapter are kept', () {
+      final outline = [
+        PdfOutlineItem(
+          title: 'Chapter 1. Things',
+          page: 1,
+          children: [
+            PdfOutlineItem(
+              title: 'A',
+              page: 1,
+              children: [
+                PdfOutlineItem(
+                  title: 'B',
+                  page: 2,
+                  children: [PdfOutlineItem(title: 'C', page: 2)],
+                ),
+              ],
+            ),
+          ],
+        ),
+      ];
+      final hints = PdfParser.sectionHintsFromOutline(
+        outline,
+        'Chapter 1. Things',
+        1,
+        3,
+      );
+      expect(hints.map((h) => (h.text, h.level)), [
+        ('A', 1),
+        ('B', 2),
+        ('C', 3),
+      ]);
+    });
+
+    test('HTML lists keep their bullets, numbers and nesting', () {
+      final out = TxtHtmlParser.extractXhtmlChapterText('''
+<html><body><h1>T</h1><p>Intro.</p>
+<ul>
+  <li>Alpha</li>
+  <li><p>Beta</p><p>Beta more.</p>
+    <ol start="3"><li>Three</li><li>Four <em>em</em></li></ol>
+  </li>
+</ul>
+<ol><li>First</li><li>Second</li></ol>
+<p>After.</p></body></html>''');
+      final paragraphs = out.text
+          .split('\n\n')
+          .map((p) => p.replaceAll(RegExp(r'^ +'), ''))
+          .toList();
+      expect(paragraphs, [
+        'T',
+        'Intro.',
+        '• Alpha',
+        '• Beta',
+        '\tBeta more.',
+        '\t3. Three',
+        '\t4. Four em',
+        '1. First',
+        '2. Second',
+        'After.',
+      ]);
+    });
   });
 }

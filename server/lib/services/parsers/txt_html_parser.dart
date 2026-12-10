@@ -3,6 +3,9 @@ import 'package:html/dom.dart' as dom;
 import 'package:html/parser.dart' as html_parser;
 
 import 'heading_locator.dart';
+import 'image_locator.dart';
+import 'list_text.dart';
+import 'style_locator.dart';
 import 'parsed_book_models.dart';
 
 class TxtHtmlParser {
@@ -108,12 +111,15 @@ class TxtHtmlParser {
         doc.querySelector('title')?.text.trim().isNotEmpty == true
         ? doc.querySelector('title')!.text.trim()
         : 'Opening';
-    final buffer = StringBuffer();
+    final buffer = CountingBuffer();
+    final lists = ListTextWriter(buffer);
     var hints = <HeadingHint>[];
+    var marks = <StyleMark>[];
 
     void walk(dom.Node node) {
       if (node is dom.Element) {
         final tag = node.localName?.toLowerCase() ?? '';
+        lists.open(node);
         if (tag == 'h1' || tag == 'h2' || tag == 'h3') {
           final headingText = node.text.replaceAll(RegExp(r'\s+'), ' ').trim();
           final shouldSplit =
@@ -132,9 +138,15 @@ class TxtHtmlParser {
                   title: currentTitle,
                   text: accumulated,
                   headingHints: hints,
+                  styleMarks: _marksForKept(
+                    buffer.toString(),
+                    accumulated,
+                    marks,
+                  ),
                 ),
               );
               hints = [];
+              marks = [];
               buffer.clear();
               currentTitle = headingText;
               return;
@@ -165,18 +177,28 @@ class TxtHtmlParser {
           'h2',
           'h3',
           'h4',
+          'h5',
+          'h6',
         };
+        final styled = htmlStyleKinds(tag, node.attributes['style']);
+        final styleStart = buffer.nonSpace;
         for (final child in node.nodes) {
           walk(child);
         }
+        for (final kind in styled) {
+          if (buffer.nonSpace > styleStart) {
+            marks.add(StyleMark(kind, styleStart, buffer.nonSpace));
+          }
+        }
         if (blockTags.contains(tag)) {
           buffer.write('\n\n');
+          lists.closeBlock(node);
         } else if (tag == 'br') {
           buffer.write('\n');
         }
       } else if (node is dom.Text) {
         final collapsed = node.text.replaceAll(RegExp(r'[ \t\n\r]+'), ' ');
-        buffer.write(collapsed);
+        lists.text(collapsed);
       }
     }
 
@@ -189,6 +211,7 @@ class TxtHtmlParser {
           title: currentTitle,
           text: trailing,
           headingHints: hints,
+          styleMarks: _marksForKept(buffer.toString(), trailing, marks),
         ),
       );
     }
@@ -212,8 +235,20 @@ class TxtHtmlParser {
   }
 
   /// Extracts clean readable text from a single XHTML chapter inside an EPUB.
-  static ({String? detectedHeading, String text, List<HeadingHint> hints})
-  extractXhtmlChapterText(String rawXhtml) {
+  ///
+  /// With [image], each `<img>` (or SVG `<image>`) whose source it turns
+  /// into a hint is marked in the text with an [imageMarker].
+  static ({
+    String? detectedHeading,
+    String text,
+    List<HeadingHint> hints,
+    List<ImageHint> images,
+    List<StyleMark> styles,
+  })
+  extractXhtmlChapterText(
+    String rawXhtml, {
+    ImageHint? Function(String src, String? alt)? image,
+  }) {
     final doc = html_parser.parse(rawXhtml);
     for (final selector in const ['script', 'style', 'noscript', 'head']) {
       for (final el in doc.querySelectorAll(selector)) {
@@ -233,7 +268,7 @@ class TxtHtmlParser {
     // per heading tag below the title's.
     final hints = <HeadingHint>[];
     int? titleTag;
-    for (final h in doc.querySelectorAll('h1, h2, h3, h4')) {
+    for (final h in doc.querySelectorAll('h1, h2, h3, h4, h5, h6')) {
       final text = h.text.replaceAll(RegExp(r'\s+'), ' ').trim();
       if (text.isEmpty) continue;
       final tag = int.parse(h.localName!.substring(1));
@@ -241,20 +276,50 @@ class TxtHtmlParser {
         titleTag = tag;
         continue;
       }
-      hints.add(HeadingHint(text, (tag - titleTag).clamp(1, 3)));
+      hints.add(HeadingHint(text, (tag - titleTag).clamp(1, maxHeadingLevel)));
     }
 
     final body = doc.body;
     if (body == null) {
-      return (detectedHeading: heading, text: '', hints: hints);
+      return (
+        detectedHeading: heading,
+        text: '',
+        hints: hints,
+        images: const <ImageHint>[],
+        styles: const <StyleMark>[],
+      );
     }
 
-    final buffer = StringBuffer();
+    final buffer = CountingBuffer();
+    final lists = ListTextWriter(buffer);
+    final images = <ImageHint>[];
+    final styles = <StyleMark>[];
     void extract(dom.Node node) {
       if (node is dom.Element) {
         final tag = node.localName?.toLowerCase() ?? '';
+        lists.open(node);
+        if (image != null && (tag == 'img' || tag == 'image')) {
+          final src =
+              node.attributes['src'] ??
+              node.attributes['xlink:href'] ??
+              node.attributes['href'];
+          final hint = src == null
+              ? null
+              : image(src, node.attributes['alt']?.trim());
+          if (hint != null) {
+            images.add(hint);
+            buffer.write(imageMarker);
+          }
+        }
+        final styled = htmlStyleKinds(tag, node.attributes['style']);
+        final styleStart = buffer.nonSpace;
         for (final child in node.nodes) {
           extract(child);
+        }
+        for (final kind in styled) {
+          if (buffer.nonSpace > styleStart) {
+            styles.add(StyleMark(kind, styleStart, buffer.nonSpace));
+          }
         }
         if (const {
           'p',
@@ -265,14 +330,17 @@ class TxtHtmlParser {
           'h2',
           'h3',
           'h4',
+          'h5',
+          'h6',
           'section',
         }.contains(tag)) {
           buffer.write('\n\n');
+          lists.closeBlock(node);
         } else if (tag == 'br') {
           buffer.write('\n');
         }
       } else if (node is dom.Text) {
-        buffer.write(node.text.replaceAll(RegExp(r'[ \t\r\n]+'), ' '));
+        lists.text(node.text.replaceAll(RegExp(r'[ \t\r\n]+'), ' '));
       }
     }
 
@@ -281,7 +349,32 @@ class TxtHtmlParser {
       detectedHeading: heading,
       text: ParsedVirtualBook.normalizeExtractedText(buffer.toString()),
       hints: hints,
+      images: images,
+      styles: styles,
     );
+  }
+
+  /// [marks] counted in [raw], for [kept]: what's left of [raw] once
+  /// Project Gutenberg's header and footer are cut off and it's trimmed.
+  static List<StyleMark> _marksForKept(
+    String raw,
+    String kept,
+    List<StyleMark> marks,
+  ) {
+    if (marks.isEmpty || kept.isEmpty) return const [];
+    final at = raw.indexOf(kept.substring(0, kept.length.clamp(0, 80)));
+    if (at < 0) return const [];
+    final skipped = countNonSpace(raw.substring(0, at));
+    final total = countNonSpace(kept);
+    return [
+      for (final m in marks)
+        if (m.end - skipped > 0 && m.start - skipped < total)
+          StyleMark(
+            m.kind,
+            (m.start - skipped).clamp(0, total),
+            (m.end - skipped).clamp(0, total),
+          ),
+    ];
   }
 
   static List<RawChapterDraft> _chunkLongText(String text) {
@@ -307,7 +400,14 @@ class TxtHtmlParser {
 
   /// Section level for headings inside an HTML chapter (h1/h2 normally
   /// start chapters).
-  static const _sectionLevels = {'h1': 1, 'h2': 1, 'h3': 1, 'h4': 2};
+  static const _sectionLevels = {
+    'h1': 1,
+    'h2': 1,
+    'h3': 1,
+    'h4': 2,
+    'h5': 3,
+    'h6': 4,
+  };
 
   static String _prettifyHeading(String raw) {
     return raw.replaceAll(RegExp(r'\s+'), ' ').trim();

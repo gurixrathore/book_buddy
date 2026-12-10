@@ -72,16 +72,55 @@ ${para(chapterThreeBody)}
 ''';
 }
 
-Uint8List buildEpub() {
-  String xhtml(String heading, String body) =>
-      '''<?xml version="1.0" encoding="utf-8"?>
+/// The start of a PNG file of the given size: enough for its size to be
+/// read, not for it to be drawn.
+Uint8List fakePng(int width, int height) {
+  int b(int v, int shift) => (v >> shift) & 0xFF;
+  return Uint8List.fromList([
+    0x89, 0x50, 0x4E, 0x47, 0x0D, 0x0A, 0x1A, 0x0A, //
+    0, 0, 0, 13, 0x49, 0x48, 0x44, 0x52,
+    b(width, 24), b(width, 16), b(width, 8), b(width, 0),
+    b(height, 24), b(height, 16), b(height, 8), b(height, 0),
+    8, 6, 0, 0, 0, 0, 0, 0, 0,
+  ]);
+}
+
+/// With [withImages], chapter one has a map after its first paragraph
+/// (`OEBPS/images/map.png`, 600x400) and a tiny decorative dot inline.
+/// With [withStyles], chapter one sets "bright cold day" in italics and
+/// "old mill" in bold.
+Uint8List buildEpub({bool withImages = false, bool withStyles = false}) {
+  String xhtml(
+    String heading,
+    String body, {
+    bool images = false,
+    bool styles = false,
+  }) {
+    final paras = body.split('\n\n').map((p) => '<p>$p</p>').toList();
+    if (styles) {
+      paras[0] = paras[0]
+          .replaceFirst('bright cold day', '<em>bright cold day</em>')
+          .replaceFirst('old mill', '<b>old mill</b>');
+    }
+    if (images) {
+      paras.insert(
+        1,
+        '<p><img src="../images/map.png" alt="A map of the valley"/></p>',
+      );
+      paras[0] = paras[0].replaceFirst(
+        '</p>',
+        ' <img src="../images/dot.png"/></p>',
+      );
+    }
+    return '''<?xml version="1.0" encoding="utf-8"?>
 <html xmlns="http://www.w3.org/1999/xhtml">
 <head><title>$heading</title></head>
 <body>
 <h1>$heading</h1>
-${body.split('\n\n').map((p) => '<p>$p</p>').join('\n')}
+${paras.join('\n')}
 </body>
 </html>''';
+  }
 
   const container = '''<?xml version="1.0"?>
 <container version="1.0" xmlns="urn:oasis:names:tc:opendocument:xmlns:container">
@@ -129,7 +168,12 @@ ${body.split('\n\n').map((p) => '<p>$p</p>').join('\n')}
     ..addFile(
       ArchiveFile.string(
         'OEBPS/text/ch1.xhtml',
-        xhtml('Chapter One', chapterOneBody),
+        xhtml(
+          'Chapter One',
+          chapterOneBody,
+          images: withImages,
+          styles: withStyles,
+        ),
       ),
     )
     ..addFile(
@@ -144,6 +188,11 @@ ${body.split('\n\n').map((p) => '<p>$p</p>').join('\n')}
         xhtml('Chapter Three', chapterThreeBody),
       ),
     );
+  if (withImages) {
+    archive
+      ..addFile(ArchiveFile('OEBPS/images/map.png', 33, fakePng(600, 400)))
+      ..addFile(ArchiveFile('OEBPS/images/dot.png', 33, fakePng(8, 8)));
+  }
   return Uint8List.fromList(ZipEncoder().encode(archive));
 }
 

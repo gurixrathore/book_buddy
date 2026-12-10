@@ -268,6 +268,10 @@ class FakeBookBuddyApiClient implements BookBuddyApiClient {
   @override
   String? resolveBookCoverUrl(Book book) => null;
 
+  @override
+  String chapterImageUrl(String bookId, int chapterIndex, int imageIndex) =>
+      'http://fake.test/api/books/$bookId/chapters/$chapterIndex/images/$imageIndex';
+
   // --- Virtual copies (in-memory) ---
   static const chapterTexts = [
     'Mara walked down to the old mill carrying a lantern.',
