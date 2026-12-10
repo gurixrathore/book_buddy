@@ -37,7 +37,9 @@ class GeminiAiProvider implements AiProvider {
     required String prompt,
     int? maxOutputTokens,
     double? temperature,
+    Map<String, dynamic>? jsonSchema,
   }) async {
+    var schemaStyle = _SchemaStyle.responseFormat;
     for (var attempt = 0; ; attempt++) {
       try {
         return await _generateOnce(
@@ -47,7 +49,14 @@ class GeminiAiProvider implements AiProvider {
           prompt: prompt,
           maxOutputTokens: maxOutputTokens,
           temperature: temperature,
+          jsonSchema: jsonSchema,
+          schemaStyle: schemaStyle,
         );
+      } on _UnsupportedSchemaField {
+        // Older API revisions only know responseMimeType/responseJsonSchema.
+        if (schemaStyle == _SchemaStyle.legacy) rethrow;
+        schemaStyle = _SchemaStyle.legacy;
+        attempt--;
       } on _RetryableError catch (e) {
         if (attempt >= retryDelays.length) throw e.error;
         await Future<void>.delayed(retryDelays[attempt]);
@@ -62,6 +71,8 @@ class GeminiAiProvider implements AiProvider {
     required String prompt,
     int? maxOutputTokens,
     double? temperature,
+    Map<String, dynamic>? jsonSchema,
+    _SchemaStyle schemaStyle = _SchemaStyle.responseFormat,
   }) async {
     final uri = _base.resolve('models/$model:generateContent');
     final body = {
@@ -81,6 +92,14 @@ class GeminiAiProvider implements AiProvider {
       'generationConfig': {
         'maxOutputTokens': ?maxOutputTokens,
         'temperature': ?temperature,
+        if (jsonSchema != null && schemaStyle == _SchemaStyle.responseFormat)
+          'responseFormat': {
+            'text': {'mimeType': 'APPLICATION_JSON', 'schema': jsonSchema},
+          },
+        if (jsonSchema != null && schemaStyle == _SchemaStyle.legacy) ...{
+          'responseMimeType': 'application/json',
+          'responseJsonSchema': jsonSchema,
+        },
       },
     };
 
@@ -109,6 +128,14 @@ class GeminiAiProvider implements AiProvider {
     }
 
     final decoded = _tryDecode(res.body);
+    if (res.statusCode == 400 &&
+        jsonSchema != null &&
+        schemaStyle == _SchemaStyle.responseFormat &&
+        RegExp(
+          r'responseFormat|Unknown name',
+        ).hasMatch(res.body)) {
+      throw const _UnsupportedSchemaField();
+    }
     if (res.statusCode != 200) {
       final error = _errorFor(res.statusCode, decoded, model);
       final transient =
@@ -208,6 +235,12 @@ class GeminiAiProvider implements AiProvider {
       'Gemini error: $message',
     );
   }
+}
+
+enum _SchemaStyle { responseFormat, legacy }
+
+class _UnsupportedSchemaField implements Exception {
+  const _UnsupportedSchemaField();
 }
 
 class _RetryableError implements Exception {

@@ -23,8 +23,8 @@ class SummaryUnavailableException implements Exception {
 }
 
 /// Where the reader is, resolved against the virtual copy.
-class _ReadingPosition {
-  const _ReadingPosition({
+class ReadingPosition {
+  const ReadingPosition({
     required this.book,
     required this.chapters,
     required this.current,
@@ -75,9 +75,9 @@ class SummaryService {
   Future<List<Summary>?> latest(TenantContext tenant, String bookId) async {
     final book = await books.getBookById(tenant, bookId);
     if (book == null) return null;
-    _ReadingPosition? pos;
+    ReadingPosition? pos;
     try {
-      pos = await _position(tenant, book);
+      pos = await loadPosition(tenant, book);
     } on SummaryUnavailableException {
       pos = null;
     }
@@ -114,7 +114,7 @@ class SummaryService {
     if (book == null) {
       throw const SummaryUnavailableException('not_found', 'Book not found');
     }
-    final pos = await _position(tenant, book);
+    final pos = await loadPosition(tenant, book);
     final model = await ai.preferredModel(tenant);
 
     final window = _windowFor(scope, pos);
@@ -156,7 +156,7 @@ class SummaryService {
   Future<({String text, int? chapterIndex, String? chapterTitle, int covered})>
   _currentChapter(
     TenantContext tenant,
-    _ReadingPosition pos,
+    ReadingPosition pos,
     ({int min, int max}) window,
     String model,
   ) async {
@@ -191,7 +191,7 @@ class SummaryService {
   Future<({String text, int? chapterIndex, String? chapterTitle, int covered})>
   _soFar(
     TenantContext tenant,
-    _ReadingPosition pos,
+    ReadingPosition pos,
     List<Annotation> allAnnotations,
     String model,
     bool refresh,
@@ -276,7 +276,7 @@ class SummaryService {
   Future<({String text, int? chapterIndex, String? chapterTitle, int covered})>
   _session(
     TenantContext tenant,
-    _ReadingPosition pos,
+    ReadingPosition pos,
     ({int min, int max}) window,
     List<Annotation> allAnnotations,
   ) async {
@@ -327,7 +327,7 @@ class SummaryService {
   /// Summary of one whole (already read) chapter, cached on the chapter row.
   Future<String> _chapterSummary(
     TenantContext tenant,
-    _ReadingPosition pos,
+    ReadingPosition pos,
     ContextChapter piece,
     String model, {
     required bool refresh,
@@ -364,7 +364,7 @@ class SummaryService {
 
   // --- position & storage ---------------------------------------------------
 
-  Future<_ReadingPosition> _position(TenantContext tenant, Book book) async {
+  Future<ReadingPosition> loadPosition(TenantContext tenant, Book book) async {
     final allChapters = await virtualCopies.getChaptersWithText(
       tenant,
       book.id,
@@ -417,7 +417,7 @@ class SummaryService {
       }
     }
 
-    return _ReadingPosition(
+    return ReadingPosition(
       book: book,
       // A contents page lists every later chapter's title, which can give
       // away the plot, so it never goes into a prompt.
@@ -437,7 +437,7 @@ class SummaryService {
   /// True for "Contents" / "Table of Contents" sections.
   static bool isContentsPage(String title) => _contentsTitle.hasMatch(title);
 
-  ({int min, int max}) _windowFor(SummaryScope scope, _ReadingPosition pos) {
+  ({int min, int max}) _windowFor(SummaryScope scope, ReadingPosition pos) {
     switch (scope) {
       case SummaryScope.currentChapter:
         // The chapter the bookmark is in; a bookmark exactly at a chapter's
@@ -455,7 +455,7 @@ class SummaryService {
     }
   }
 
-  bool _matches(Summary s, _ReadingPosition pos) {
+  bool _matches(Summary s, ReadingPosition pos) {
     final w = _windowFor(s.scope, pos);
     return s.maxCharOffset == w.max && (s.minCharOffset ?? 0) == w.min;
   }

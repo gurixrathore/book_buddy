@@ -22,7 +22,43 @@ class _ReadingHubScreenState extends ConsumerState<ReadingHubScreen> {
   bool _synopsisExpanded = false;
 
   Future<void> _openPutBackOnShelf(Book book) async {
+    final previousPage = book.currentBookmark?.pageNumber ?? 0;
     final saved = await PutBackOnShelfSheet.show(context, book: book);
+    if (saved != null &&
+        mounted &&
+        book.hasVirtualCopy &&
+        saved.pageNumber > previousPage &&
+        await _aiReady()) {
+      if (!mounted) return;
+      final start = await showDialog<bool>(
+        context: context,
+        builder: (context) => AlertDialog(
+          key: const Key('cool_down_offer'),
+          icon: const Icon(Icons.psychology_alt_rounded),
+          title: const Text('Quick cool-down quiz?'),
+          content: Text(
+            'A few questions on pages $previousPage–${saved.pageNumber} to '
+            'help today’s reading stick. Takes about a minute.',
+          ),
+          actions: [
+            TextButton(
+              key: const Key('cool_down_skip'),
+              onPressed: () => Navigator.of(context).pop(false),
+              child: const Text('Skip'),
+            ),
+            FilledButton(
+              key: const Key('cool_down_start'),
+              onPressed: () => Navigator.of(context).pop(true),
+              child: const Text('Start quiz'),
+            ),
+          ],
+        ),
+      );
+      if (start == true && mounted) {
+        context.push('/books/${book.id}/trivia?mode=cool-down');
+        return;
+      }
+    }
     if (saved != null && mounted) {
       ScaffoldMessenger.of(context).showSnackBar(
         SnackBar(
@@ -36,6 +72,15 @@ class _ReadingHubScreenState extends ConsumerState<ReadingHubScreen> {
               : null,
         ),
       );
+    }
+  }
+
+  /// Whether a Gemini key is set, so a quiz can actually be generated.
+  Future<bool> _aiReady() async {
+    try {
+      return (await ref.read(aiSettingsProvider.future)).isConfigured;
+    } catch (_) {
+      return false;
     }
   }
 
@@ -54,6 +99,13 @@ class _ReadingHubScreenState extends ConsumerState<ReadingHubScreen> {
                 ? 'Picked up "${book.title}" — resume from Page ${book.currentBookmark!.pageNumber}.'
                 : 'Started reading "${book.title}".',
           ),
+          action: book.hasVirtualCopy && book.currentBookmark != null
+              ? SnackBarAction(
+                  label: 'Warm-up quiz',
+                  onPressed: () =>
+                      context.push('/books/${book.id}/trivia?mode=warm-up'),
+                )
+              : null,
         ),
       );
     } catch (e) {
@@ -216,6 +268,8 @@ class _ReadingHubScreenState extends ConsumerState<ReadingHubScreen> {
                     _NotebookCard(bookId: book.id),
                     const SizedBox(height: 8),
                     _SummariesCard(book: book),
+                    const SizedBox(height: 12),
+                    _QuizCard(book: book),
                     const SizedBox(height: 20),
                     _BookmarkTimelineSection(
                       book: book,
@@ -715,6 +769,98 @@ class _SummariesCard extends ConsumerWidget {
         ),
         subtitle: Text(subtitle),
         trailing: const Icon(Icons.chevron_right_rounded),
+      ),
+    );
+  }
+}
+
+class _QuizCard extends ConsumerWidget {
+  const _QuizCard({required this.book});
+
+  final Book book;
+
+  @override
+  Widget build(BuildContext context, WidgetRef ref) {
+    final scheme = Theme.of(context).colorScheme;
+    final ready = book.hasVirtualCopy && book.currentBookmark != null;
+    final history = ready
+        ? ref.watch(triviaHistoryProvider(book.id)).valueOrNull
+        : null;
+    final completed = (history ?? const <TriviaSession>[])
+        .where((s) => s.isCompleted)
+        .take(5)
+        .toList();
+    final subtitle = !book.hasVirtualCopy
+        ? 'Link a virtual copy to quiz yourself on what you’ve read.'
+        : book.currentBookmark == null
+        ? 'Save a bookmark, then quiz yourself on what you’ve read.'
+        : completed.isEmpty
+        ? 'Check what you remember before picking up from '
+              'page ${book.currentBookmark!.pageNumber}.'
+        : 'Recent: ${completed.map((s) => '${s.correctCount}/${s.totalQuestions}').join(' · ')}';
+
+    return Card(
+      key: const Key('quiz_card'),
+      child: Padding(
+        padding: const EdgeInsets.fromLTRB(16, 10, 16, 12),
+        child: Column(
+          crossAxisAlignment: CrossAxisAlignment.start,
+          children: [
+            Row(
+              children: [
+                CircleAvatar(
+                  backgroundColor: scheme.tertiaryContainer,
+                  child: Icon(
+                    Icons.psychology_alt_rounded,
+                    color: scheme.onTertiaryContainer,
+                  ),
+                ),
+                const SizedBox(width: 16),
+                Expanded(
+                  child: Column(
+                    crossAxisAlignment: CrossAxisAlignment.start,
+                    children: [
+                      const Text(
+                        'Retention quiz',
+                        style: TextStyle(fontWeight: FontWeight.w700),
+                      ),
+                      const SizedBox(height: 2),
+                      Text(
+                        subtitle,
+                        key: const Key('quiz_card_subtitle'),
+                        style: Theme.of(context).textTheme.bodyMedium,
+                      ),
+                    ],
+                  ),
+                ),
+              ],
+            ),
+            if (ready) ...[
+              const SizedBox(height: 10),
+              Wrap(
+                spacing: 8,
+                runSpacing: 8,
+                alignment: WrapAlignment.end,
+                children: [
+                  OutlinedButton.icon(
+                    key: const Key('start_cool_down'),
+                    onPressed: () =>
+                        context.push('/books/${book.id}/trivia?mode=cool-down'),
+                    icon: const Icon(Icons.history_edu_rounded),
+                    label: const Text('Last session'),
+                  ),
+                  FilledButton.tonalIcon(
+                    key: const Key('start_warm_up'),
+                    onPressed: () =>
+                        context.push('/books/${book.id}/trivia?mode=warm-up'),
+                    icon: const Icon(Icons.local_fire_department_rounded),
+                    label: const Text('Warm-up before resuming'),
+                  ),
+                ],
+              ),
+            ],
+          ],
+        ),
       ),
     );
   }

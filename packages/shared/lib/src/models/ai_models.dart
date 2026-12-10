@@ -246,6 +246,8 @@ enum TriviaMode {
   }
 }
 
+/// A multiple-choice retention question. [correctOptionIndex] and
+/// [explanation] are withheld (null) until the reader has answered.
 class TriviaQuestion {
   const TriviaQuestion({
     required this.id,
@@ -253,7 +255,7 @@ class TriviaQuestion {
     required this.questionOrder,
     required this.questionText,
     required this.options,
-    required this.correctOptionIndex,
+    this.correctOptionIndex,
     this.selectedOptionIndex,
     this.explanation,
     this.chapterLabel,
@@ -264,8 +266,11 @@ class TriviaQuestion {
   final int questionOrder;
   final String questionText;
   final List<String> options;
-  final int correctOptionIndex;
+  final int? correctOptionIndex;
   final int? selectedOptionIndex;
+
+  bool get isAnswered => selectedOptionIndex != null;
+  bool get isCorrect => isAnswered && selectedOptionIndex == correctOptionIndex;
   final String? explanation;
   final String? chapterLabel;
 
@@ -278,7 +283,7 @@ class TriviaQuestion {
       options: (json['options'] as List<dynamic>)
           .map((e) => e.toString())
           .toList(),
-      correctOptionIndex: json['correctOptionIndex'] as int,
+      correctOptionIndex: json['correctOptionIndex'] as int?,
       selectedOptionIndex: json['selectedOptionIndex'] as int?,
       explanation: json['explanation'] as String?,
       chapterLabel: json['chapterLabel'] as String?,
@@ -310,6 +315,9 @@ class TriviaSession {
     this.bookmarkId,
     this.startCharOffset,
     this.endCharOffset,
+    this.fromPage,
+    this.toPage,
+    this.modelId,
     this.completedAt,
     this.questions = const [],
   });
@@ -321,11 +329,20 @@ class TriviaSession {
   final TriviaMode mode;
   final int? startCharOffset;
   final int? endCharOffset;
+
+  /// Pages the quiz covers (cool-down: previous → new bookmark; warm-up:
+  /// start → bookmark).
+  final int? fromPage;
+  final int? toPage;
+  final String? modelId;
   final int totalQuestions;
   final int correctCount;
   final DateTime? completedAt;
   final DateTime createdAt;
   final List<TriviaQuestion> questions;
+
+  bool get isCompleted => completedAt != null;
+  int get answeredCount => questions.where((q) => q.isAnswered).length;
 
   factory TriviaSession.fromJson(Map<String, dynamic> json) {
     return TriviaSession(
@@ -336,6 +353,9 @@ class TriviaSession {
       mode: TriviaMode.fromWire(json['mode'] as String?),
       startCharOffset: json['startCharOffset'] as int?,
       endCharOffset: json['endCharOffset'] as int?,
+      fromPage: json['fromPage'] as int?,
+      toPage: json['toPage'] as int?,
+      modelId: json['modelId'] as String?,
       totalQuestions: json['totalQuestions'] as int,
       correctCount: json['correctCount'] as int? ?? 0,
       completedAt: json['completedAt'] != null
@@ -356,6 +376,9 @@ class TriviaSession {
     'mode': mode.wireValue,
     'startCharOffset': startCharOffset,
     'endCharOffset': endCharOffset,
+    'fromPage': fromPage,
+    'toPage': toPage,
+    'modelId': modelId,
     'totalQuestions': totalQuestions,
     'correctCount': correctCount,
     'completedAt': completedAt?.toUtc().toIso8601String(),

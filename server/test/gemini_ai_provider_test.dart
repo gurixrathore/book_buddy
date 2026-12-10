@@ -26,6 +26,64 @@ void main() {
       prompt: 'Summarize.',
     );
 
+    test('sends a JSON schema, falling back to the older field names if '
+        'the API rejects responseFormat', () async {
+      final bodies = <Map<String, dynamic>>[];
+      final p = GeminiAiProvider(
+        retryDelays: const [],
+        httpClient: MockClient((req) async {
+          final body = jsonDecode(req.body) as Map<String, dynamic>;
+          bodies.add(body);
+          final config = body['generationConfig'] as Map<String, dynamic>;
+          if (config.containsKey('responseFormat')) {
+            return http.Response(
+              jsonEncode({
+                'error': {
+                  'code': 400,
+                  'message':
+                      'Invalid JSON payload received. Unknown name "responseFormat"',
+                  'status': 'INVALID_ARGUMENT',
+                },
+              }),
+              400,
+            );
+          }
+          return http.Response(
+            jsonEncode({
+              'candidates': [
+                {
+                  'content': {
+                    'parts': [
+                      {'text': '{"questions": []}'},
+                    ],
+                  },
+                },
+              ],
+            }),
+            200,
+          );
+        }),
+      );
+      const schema = {'type': 'object'};
+      final result = await p.generate(
+        apiKey: 'k',
+        model: 'gemini-3.7-flash',
+        systemInstruction: 's',
+        prompt: 'p',
+        jsonSchema: schema,
+      );
+      expect(result.text, '{"questions": []}');
+      expect(bodies, hasLength(2));
+      expect(bodies[0]['generationConfig']['responseFormat'], {
+        'text': {'mimeType': 'APPLICATION_JSON', 'schema': schema},
+      });
+      expect(
+        bodies[1]['generationConfig']['responseMimeType'],
+        'application/json',
+      );
+      expect(bodies[1]['generationConfig']['responseJsonSchema'], schema);
+    });
+
     test('sends key in a header and parses text and token usage', () async {
       final p = providerReturning(200, {
         'candidates': [
