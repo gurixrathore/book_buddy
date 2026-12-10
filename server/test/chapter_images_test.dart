@@ -107,6 +107,37 @@ void main() {
       expect(text, isNot(contains('Leader\n')));
     });
 
+    test('long labels in small type are part of the figure, not text '
+        'above it', () {
+      PdfLine small(String text, double y, {double x = 100}) =>
+          PdfLine(text: text, xMin: x, yMin: y, xMax: x + 300, yMax: y + 8);
+      final cleaner = PdfLayoutCleaner([
+        page([
+          PdfBlock([line(prose, 80), line(prose, 94), line(prose, 108)]),
+          // A note inside the diagram: sentence-length, but small.
+          PdfBlock([
+            small('conflict: can’t change title from A to C, because', 150),
+            small('title is now B, so the second write is rejected', 158),
+          ]),
+          PdfBlock([small('69 69 69 69 74 31 31 31 31 29 30 30 31 31', 200)]),
+          PdfBlock([
+            line(
+              'Figure 5-7. A write conflict between two leaders.',
+              300,
+              w: 260,
+            ),
+          ]),
+          PdfBlock([line(prose, 330), line(prose, 344)]),
+        ]),
+      ]);
+      final figure = cleaner.figuresForPages(1, 1).single;
+      // From under the paragraph (ends at 120), labels included.
+      expect(figure.y, closeTo(124, 0.01));
+      final text = cleaner.textForPages(1, 1);
+      expect(text, isNot(contains('rejected')));
+      expect(text, isNot(contains('69 69')));
+    });
+
     test('text inside a figure stays out of the reading text, even when it '
         'looks like a sentence or a footnote', () {
       PdfLine small(String text, double y, double x) =>
@@ -114,16 +145,19 @@ void main() {
       final cleaner = PdfLayoutCleaner([
         page([
           // Plenty of body text, so 12pt is the body size.
-          for (var i = 0; i < 4; i++)
-            PdfBlock([line(prose, 60.0 + i * 14)]),
+          for (var i = 0; i < 4; i++) PdfBlock([line(prose, 60.0 + i * 14)]),
           PdfBlock([line('Read requests', 300, x: 100, w: 70)]),
           // A five-word label in small type, low on the page.
           PdfBlock([small('first check if data is cached', 320, 100)]),
           PdfBlock([small('Apply updates to search index', 400, 260)]),
-          PdfBlock([line('Figure 1-1. One possible architecture.', 470, w: 240)]),
+          PdfBlock([
+            line('Figure 1-1. One possible architecture.', 470, w: 240),
+          ]),
           PdfBlock([line(prose, 500), line(prose, 514)]),
           // A real footnote, below the figure.
-          PdfBlock([small('1. A footnote that explains a little more.', 600, 72)]),
+          PdfBlock([
+            small('1. A footnote that explains a little more.', 600, 72),
+          ]),
         ]),
       ]);
       final figure = cleaner.figuresForPages(1, 1).single;

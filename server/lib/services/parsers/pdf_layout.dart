@@ -106,6 +106,8 @@ typedef _Block = ({
   int rows,
   bool code,
   bool large,
+  // Median line height: the type size.
+  double lineHeight,
   double xMin,
   double yMin,
   double xMax,
@@ -283,6 +285,7 @@ class PdfLayoutCleaner {
           rows: rows.length,
           code: code,
           large: large,
+          lineHeight: medianHeight,
           xMin: lines.map((l) => l.xMin).reduce((a, b) => a < b ? a : b),
           yMin: lines.map((l) => l.yMin).reduce((a, b) => a < b ? a : b),
           xMax: lines.map((l) => l.xMax).reduce((a, b) => a > b ? a : b),
@@ -324,7 +327,7 @@ class PdfLayoutCleaner {
     final captions = <_Block>{};
     for (final b in kept) {
       final figure = _pictureCaption.hasMatch(b.text)
-          ? _figureFor(b, kept, page, furniture, pageNumber)
+          ? _figureFor(b, kept, page, furniture, pageNumber, bodyHeight)
           : null;
       if (figure != null) {
         figures.add(figure);
@@ -374,6 +377,7 @@ class PdfLayoutCleaner {
     PdfPageLayout page,
     Set<PdfLine> furniture,
     int pageNumber,
+    double bodyHeight,
   ) {
     final text = kept.where((b) => !identical(b, caption)).toList();
     final columnLeft = [caption, ...text]
@@ -383,12 +387,14 @@ class PdfLayoutCleaner {
         .map((b) => b.xMax)
         .reduce((a, b) => a > b ? a : b);
     final columnWidth = columnRight - columnLeft;
-    // Real text: headings, code, and prose (wide, with sentence-length
-    // rows). Diagram labels are short, even when grouped into a block.
+    // Real text: headings, code, and prose (body-size type, wide, with
+    // sentence-length rows). Diagram labels are short or set smaller,
+    // even when grouped into a block.
     bool solid(_Block b) {
       if (b.large) return true;
       // A code listing is fairly wide; a query in a diagram's box isn't.
       if (b.code) return b.xMax - b.xMin >= columnWidth * 0.4;
+      if (bodyHeight > 0 && b.lineHeight < bodyHeight * 0.85) return false;
       final words = _wordCount(b.text);
       final wordsPerRow = words / b.rows;
       return wordsPerRow >= 5 &&
