@@ -700,6 +700,15 @@ void main() {
       );
       expect(shelfWidth(), 0);
 
+      // A sheet over the reader keeps the shelf hidden.
+      await tester.tap(find.byKey(const Key('chapter_notes_button')));
+      await tester.pumpAndSettle();
+      expect(find.text('Notes in this chapter'), findsOneWidget);
+      expect(shelfWidth(), 0);
+      await tester.tapAt(const Offset(10, 10));
+      await tester.pumpAndSettle();
+      expect(shelfWidth(), 0);
+
       expect(await back(tester), isTrue);
       expect(shelfWidth(), greaterThan(0));
       expect(find.byKey(const Key('summaries_card')), findsOneWidget);

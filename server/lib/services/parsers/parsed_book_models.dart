@@ -2,6 +2,7 @@ import 'package:book_buddy_shared/book_buddy_shared.dart';
 
 import 'heading_locator.dart';
 import 'image_locator.dart';
+import 'page_locator.dart';
 import 'style_locator.dart';
 
 class RawChapterDraft {
@@ -14,6 +15,7 @@ class RawChapterDraft {
     this.imageHints = const [],
     this.styleMarks = const [],
     this.styleWords = const [],
+    this.pageWords = const [],
   });
 
   final String title;
@@ -34,6 +36,10 @@ class RawChapterDraft {
   /// The chapter's words with their fonts' styles, to be matched to the
   /// cleaned text (PDF).
   final List<StyledWord> styleWords;
+
+  /// The words of each PDF page from [startPdfPage] to [endPdfPage], to
+  /// find where each page starts in the cleaned text (PDF).
+  final List<List<String>> pageWords;
 }
 
 class ParsedChapterRecord {
@@ -49,6 +55,7 @@ class ParsedChapterRecord {
     this.headings = const [],
     this.images = const [],
     this.styles = const [],
+    this.pdfPageStarts = const [],
   });
 
   final int chapterIndex;
@@ -68,6 +75,10 @@ class ParsedChapterRecord {
 
   /// Bold, italic, underlined and code text, relative to [extractedText].
   final List<LocatedStyle> styles;
+
+  /// Where each PDF page from [startPdfPage] on starts in [extractedText];
+  /// empty when unknown (not a PDF).
+  final List<int> pdfPageStarts;
 }
 
 class ParsedVirtualBook {
@@ -125,6 +136,7 @@ class ParsedVirtualBook {
             ...placeStyleMarks(cleaned, draft.styleMarks),
             ...alignStyledWords(cleaned, draft.styleWords),
           ]),
+          pdfPageStarts: locatePageStarts(cleaned, draft.pageWords),
         ),
       );
 

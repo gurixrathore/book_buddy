@@ -38,6 +38,61 @@ class StyledWord {
   final Set<TextStyleKind> kinds;
 }
 
+/// A word of a chapter's text: where it is, and its letters and digits.
+typedef TextWord = ({int start, int end, String key, String word});
+
+/// The words of [text], in order.
+List<TextWord> textWords(String text) => [
+  for (final m in _word.allMatches(text))
+    (
+      start: m.start,
+      end: m.end,
+      key: headingKey(m.group(0)!),
+      word: m.group(0)!,
+    ),
+];
+
+/// Finds the words of a chapter's text, in order, in [source]: the letters
+/// and digits of the PDF's own words, run together in the PDF's order.
+/// Words the PDF doesn't have where expected are skipped, as are PDF words
+/// the text dropped (running heads, diagram labels).
+///
+/// [onMatch] gets each found word's index in [target] and where its
+/// letters start in [source]. [onSymbol] gets words with no letters or
+/// digits ("$", "—") and how far into [source] matching had got.
+void alignWords(
+  String source,
+  List<TextWord> target, {
+  required void Function(int i, int at) onMatch,
+  void Function(int i, int reached)? onSymbol,
+}) {
+  var j = 0;
+  for (var i = 0; i < target.length; i++) {
+    final key = target[i].key;
+    if (key.isEmpty) {
+      onSymbol?.call(i, j);
+      continue;
+    }
+    var at = source.startsWith(key, j) ? j : -1;
+    if (at < 0) {
+      // Skip ahead to where this word and the next few appear together.
+      final probe = StringBuffer();
+      var taken = 0;
+      for (var n = i; n < target.length && taken < 4; n++) {
+        if (target[n].key.isEmpty) continue;
+        probe.write(target[n].key);
+        taken++;
+      }
+      final end = (j + _searchAhead + probe.length).clamp(0, source.length);
+      final found = source.substring(j, end).indexOf(probe.toString());
+      if (found >= 0) at = j + found;
+    }
+    if (at < 0) continue;
+    onMatch(i, at);
+    j = at + key.length;
+  }
+}
+
 /// Styled text in a chapter; offsets relative to the chapter text.
 class LocatedStyle {
   const LocatedStyle(this.kind, this.start, this.end);
@@ -224,22 +279,13 @@ List<LocatedStyle> alignStyledWords(String text, List<StyledWord> words) {
       sourceKinds.add(w.kinds);
     }
   }
-  final src = source.toString();
-  final target = [
-    for (final m in _word.allMatches(text))
-      (
-        start: m.start,
-        end: m.end,
-        key: headingKey(m.group(0)!),
-        word: m.group(0)!,
-      ),
-  ];
+  final target = textWords(text);
 
   final kindsOf = List<Set<TextStyleKind>>.filled(target.length, const {});
-  var j = 0;
-  for (var i = 0; i < target.length; i++) {
-    final key = target[i].key;
-    if (key.isEmpty) {
+  alignWords(
+    source.toString(),
+    target,
+    onSymbol: (i, j) {
       // Styled like the same symbol at this point in the PDF, if any.
       for (final w in symbols[j] ?? const <StyledWord>[]) {
         if (w.text == target[i].word) {
@@ -247,36 +293,22 @@ List<LocatedStyle> alignStyledWords(String text, List<StyledWord> words) {
           break;
         }
       }
-      continue;
-    }
-    var at = src.startsWith(key, j) ? j : -1;
-    if (at < 0) {
-      // Skip ahead to where this word and the next few appear together.
-      final probe = StringBuffer();
-      var taken = 0;
-      for (var n = i; n < target.length && taken < 4; n++) {
-        if (target[n].key.isEmpty) continue;
-        probe.write(target[n].key);
-        taken++;
+    },
+    onMatch: (i, at) {
+      // A style counts when it covers at least half the word.
+      final key = target[i].key;
+      final counts = <TextStyleKind, int>{};
+      for (var n = at; n < at + key.length; n++) {
+        for (final k in sourceKinds[n]) {
+          counts[k] = (counts[k] ?? 0) + 1;
+        }
       }
-      final end = (j + _searchAhead + probe.length).clamp(0, src.length);
-      final found = src.substring(j, end).indexOf(probe.toString());
-      if (found >= 0) at = j + found;
-    }
-    if (at < 0) continue;
-    // A style counts when it covers at least half the word.
-    final counts = <TextStyleKind, int>{};
-    for (var n = at; n < at + key.length; n++) {
-      for (final k in sourceKinds[n]) {
-        counts[k] = (counts[k] ?? 0) + 1;
-      }
-    }
-    kindsOf[i] = {
-      for (final e in counts.entries)
-        if (e.value * 2 >= key.length) e.key,
-    };
-    j = at + key.length;
-  }
+      kindsOf[i] = {
+        for (final e in counts.entries)
+          if (e.value * 2 >= key.length) e.key,
+      };
+    },
+  );
 
   // Runs of words that share a style.
   final out = <LocatedStyle>[];

@@ -990,17 +990,21 @@ class _ReaderObserver extends NavigatorObserver {
   void _top(Route<dynamic>? route) =>
       onReaderOpen(isChapterLocation(route?.settings.name));
 
+  // Sheets and dialogs over a page don't change which page is showing.
   @override
-  void didPush(Route<dynamic> route, Route<dynamic>? previousRoute) =>
-      _top(route);
+  void didPush(Route<dynamic> route, Route<dynamic>? previousRoute) {
+    if (route is PageRoute) _top(route);
+  }
 
   @override
-  void didPop(Route<dynamic> route, Route<dynamic>? previousRoute) =>
-      _top(previousRoute);
+  void didPop(Route<dynamic> route, Route<dynamic>? previousRoute) {
+    if (route is PageRoute) _top(previousRoute);
+  }
 
   @override
-  void didRemove(Route<dynamic> route, Route<dynamic>? previousRoute) =>
-      _top(previousRoute);
+  void didRemove(Route<dynamic> route, Route<dynamic>? previousRoute) {
+    if (route is PageRoute) _top(previousRoute);
+  }
 
   @override
   void didReplace({Route<dynamic>? newRoute, Route<dynamic>? oldRoute}) =>

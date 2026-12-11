@@ -132,6 +132,10 @@ class ApiRouter {
       )
       ..get('/api/books/<bookId>/free-ebooks', _handleFreeEbooks)
       ..get('/api/books/<bookId>/virtual-copy', _handleGetVirtualCopy)
+      ..get(
+        '/api/books/<bookId>/virtual-copy/file',
+        _handleGetVirtualCopyFile,
+      )
       ..post('/api/books/<bookId>/virtual-copy/url', _handleLinkVirtualUrl)
       ..post(
         '/api/books/<bookId>/virtual-copy/upload',
@@ -449,6 +453,37 @@ class ApiRouter {
     final overview = await virtualCopies.getOverview(tenant, bookId);
     if (overview == null) return _jsonError(404, 'No virtual copy linked');
     return _jsonOk({'overview': overview.toJson()});
+  }
+
+  /// The book file itself, for reading it in its original layout.
+  Future<Response> _handleGetVirtualCopyFile(
+    Request request,
+    String bookId,
+  ) async {
+    if (!_isValidUuid(bookId)) return _jsonError(400, 'Invalid book ID');
+    final overview = await virtualCopies.getOverview(
+      TenantContext.of(request),
+      bookId,
+    );
+    final path = overview?.virtualCopy.storedFilePath;
+    if (overview == null || path == null) {
+      return _jsonError(404, 'No virtual copy linked');
+    }
+    final file = File(path);
+    if (!await file.exists()) return _jsonError(404, 'Book file is missing');
+    return Response.ok(
+      file.openRead(),
+      headers: {
+        'content-type': switch (overview.virtualCopy.format) {
+          VirtualCopyFormat.pdf => 'application/pdf',
+          VirtualCopyFormat.epub => 'application/epub+zip',
+          VirtualCopyFormat.html => 'text/html; charset=utf-8',
+          VirtualCopyFormat.txt => 'text/plain; charset=utf-8',
+        },
+        'content-length': '${await file.length()}',
+        'cache-control': 'private, no-cache',
+      },
+    );
   }
 
   Future<Response> _handleLinkVirtualUrl(Request request, String bookId) async {

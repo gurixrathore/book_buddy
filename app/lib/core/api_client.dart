@@ -1,3 +1,5 @@
+import 'dart:typed_data';
+
 import 'package:book_buddy_shared/book_buddy_shared.dart';
 import 'package:dio/dio.dart';
 import 'package:flutter_riverpod/flutter_riverpod.dart';
@@ -92,6 +94,12 @@ abstract interface class BookBuddyApiClient {
     required List<int> bytes,
   });
   Future<void> deleteVirtualCopy(String bookId);
+
+  /// The book file itself (PDF, EPUB, ...), for showing its original layout.
+  Future<Uint8List> downloadVirtualCopyFile(
+    String bookId, {
+    void Function(int received, int total)? onProgress,
+  });
   Future<VirtualCopyOverview> calibratePdfOffset(String bookId, int offset);
 
   /// Moves the current bookmark's virtual cutoff one paragraph/sentence
@@ -572,6 +580,22 @@ class DioBookBuddyApiClient implements BookBuddyApiClient {
     return VirtualCopyOverview.fromJson(
       res.data!['overview'] as Map<String, dynamic>,
     );
+  }
+
+  @override
+  Future<Uint8List> downloadVirtualCopyFile(
+    String bookId, {
+    void Function(int received, int total)? onProgress,
+  }) async {
+    final res = await _dio.get<List<int>>(
+      '/api/books/$bookId/virtual-copy/file',
+      options: Options(
+        responseType: ResponseType.bytes,
+        receiveTimeout: const Duration(minutes: 5),
+      ),
+      onReceiveProgress: onProgress,
+    );
+    return Uint8List.fromList(res.data!);
   }
 
   @override

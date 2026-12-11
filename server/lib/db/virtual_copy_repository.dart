@@ -102,7 +102,8 @@ class VirtualCopyRepository {
               extracted_text,
               headings,
               images,
-              styles
+              styles,
+              pdf_page_starts
             ) VALUES (
               @userId::uuid,
               @copyId::uuid,
@@ -116,7 +117,8 @@ class VirtualCopyRepository {
               @extractedText,
               @headings::jsonb,
               @images::jsonb,
-              @styles::jsonb
+              @styles::jsonb,
+              @pdfPageStarts::jsonb
             )
           '''),
           parameters: {
@@ -133,6 +135,7 @@ class VirtualCopyRepository {
             'headings': jsonEncode([for (final h in ch.headings) h.toJson()]),
             'images': jsonEncode([for (final i in ch.images) i.toJson()]),
             'styles': jsonEncode([for (final r in ch.styles) r.toJson()]),
+            'pdfPageStarts': jsonEncode(ch.pdfPageStarts),
           },
         );
       }
@@ -187,7 +190,8 @@ class VirtualCopyRepository {
             end_char_offset,
             word_count,
             start_pdf_page,
-            end_pdf_page
+            end_pdf_page,
+            pdf_page_starts
             -- cached_full_summary deliberately omitted: it may describe a
             -- chapter past the bookmark (if the bookmark moved back).
           FROM virtual_chapters
@@ -629,7 +633,18 @@ class VirtualCopyRepository {
       styles: m.containsKey('styles')
           ? _stylesFrom(m['styles'], m['start_char_offset'] as int)
           : const [],
+      pdfPageStarts: _pageStartsFrom(
+        m['pdf_page_starts'],
+        m['start_char_offset'] as int,
+      ),
     );
+  }
+
+  /// Stored chapter-relative page starts → book-wide offsets.
+  static List<int> _pageStartsFrom(Object? raw, int chapterStart) {
+    final list = raw is String ? jsonDecode(raw) : raw;
+    if (list is! List) return const [];
+    return [for (final o in list) chapterStart + (o as int)];
   }
 
   /// Stored chapter-relative styling → book-wide [TextStyleRun]s.

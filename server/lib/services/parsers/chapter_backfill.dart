@@ -7,13 +7,15 @@ import 'package:postgres/postgres.dart';
 import '../../db/database.dart';
 import 'heading_locator.dart';
 import 'image_locator.dart';
+import 'page_locator.dart';
 import 'parsed_book_models.dart';
 import 'style_locator.dart';
 import 'virtual_book_parser.dart';
 
-/// Fills in section headings, pictures and text styling for chapters
-/// imported before they were recorded (`virtual_chapters.headings`,
-/// `.images` or `.styles` is NULL).
+/// Fills in section headings, pictures, text styling and PDF page starts
+/// for chapters imported before they were recorded
+/// (`virtual_chapters.headings`, `.images`, `.styles` or `.pdf_page_starts`
+/// is NULL).
 ///
 /// Re-reads each book's stored file and finds the headings, pictures and
 /// styling in
@@ -36,7 +38,8 @@ class ChapterBackfill {
         SELECT DISTINCT vc.id::text, vc.format, vc.stored_file_path
         FROM virtual_copies vc
         JOIN virtual_chapters ch ON ch.virtual_copy_id = vc.id
-        WHERE (ch.headings IS NULL OR ch.images IS NULL OR ch.styles IS NULL)
+        WHERE (ch.headings IS NULL OR ch.images IS NULL OR ch.styles IS NULL
+               OR ch.pdf_page_starts IS NULL)
           AND vc.parse_status = 'ready'
           AND (@userId::uuid IS NULL OR vc.user_id = @userId::uuid)
       '''),
@@ -53,7 +56,8 @@ class ChapterBackfill {
         if (found != null) {
           _log(
             'Book file $copyId: found ${found.headings} section headings, '
-            '${found.images} pictures and ${found.styles} styled passages',
+            '${found.images} pictures, ${found.styles} styled passages and '
+            '${found.pages} PDF page starts',
           );
         }
       } catch (e) {
@@ -66,7 +70,7 @@ class ChapterBackfill {
   }
 
   /// Returns how many were found, or null if the file is gone.
-  Future<({int headings, int images, int styles})?> _backfillCopy(
+  Future<({int headings, int images, int styles, int pages})?> _backfillCopy(
     String copyId,
     VirtualCopyFormat format,
     String? storedPath,
@@ -82,10 +86,12 @@ class ChapterBackfill {
     final chapters = await _db.pool.execute(
       Sql.named('''
         SELECT id::text, chapter_index, title, extracted_text,
-               headings IS NULL, images IS NULL, styles IS NULL
+               headings IS NULL, images IS NULL, styles IS NULL,
+               pdf_page_starts IS NULL
         FROM virtual_chapters
         WHERE virtual_copy_id = @copyId::uuid
-          AND (headings IS NULL OR images IS NULL OR styles IS NULL)
+          AND (headings IS NULL OR images IS NULL OR styles IS NULL
+               OR pdf_page_starts IS NULL)
         ORDER BY chapter_index
       '''),
       parameters: {'copyId': copyId},
@@ -93,6 +99,7 @@ class ChapterBackfill {
     var headingCount = 0;
     var imageCount = 0;
     var styleCount = 0;
+    var pageCount = 0;
     for (final ch in chapters) {
       final match = parsed == null
           ? null
@@ -136,15 +143,33 @@ class ChapterBackfill {
           for (final r in styles) r.toJson(),
         ]);
       }
+      if (ch[7] as bool) {
+        final starts = match == null
+            ? const <int>[]
+            : match.extractedText == storedText
+            ? match.pdfPageStarts
+            : relocatePageStarts(
+                storedText,
+                match.extractedText,
+                match.pdfPageStarts,
+              );
+        pageCount += starts.length;
+        await _update(ch[0] as String, 'pdf_page_starts', starts);
+      }
     }
     return parsed == null
         ? null
-        : (headings: headingCount, images: imageCount, styles: styleCount);
+        : (
+            headings: headingCount,
+            images: imageCount,
+            styles: styleCount,
+            pages: pageCount,
+          );
   }
 
   Future<void> _update(String chapterId, String column, Object value) =>
       _db.pool.execute(
-        // [column] is one of three fixed names, never user input.
+        // [column] is one of four fixed names, never user input.
         Sql.named(
           'UPDATE virtual_chapters SET $column = @value::jsonb '
           'WHERE id = @id::uuid',

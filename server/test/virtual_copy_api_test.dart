@@ -385,6 +385,33 @@ void main() {
     expect(got.json['overview']['virtualCopy']['format'], 'html');
   });
 
+  test('serves the book file to its owner only', () async {
+    final book = await createBook(totalPages: 30);
+    Future<Response> fetch(String tenantId) async => handler(
+      Request(
+        'GET',
+        Uri.parse('http://localhost/api/books/${book.id}/virtual-copy/file'),
+        headers: {'x-test-user-id': tenantId},
+      ),
+    );
+    expect((await fetch(tenantAId)).statusCode, 404);
+
+    final epub = buildEpub();
+    final up = await send(
+      'POST',
+      '/api/books/${book.id}/virtual-copy/upload?fileName=valley.epub',
+      rawBody: epub,
+    );
+    expect(up.status, 201, reason: up.json.toString());
+
+    final res = await fetch(tenantAId);
+    expect(res.statusCode, 200);
+    expect(res.headers['content-type'], 'application/epub+zip');
+    expect(res.headers['content-length'], '${epub.length}');
+    expect(await res.read().expand((b) => b).toList(), epub);
+    expect((await fetch(tenantBId)).statusCode, 404);
+  });
+
   test('rejects corrupt/empty uploads and bad URLs with clear errors', () async {
     final book = await createBook();
 
@@ -417,6 +444,64 @@ void main() {
     expect(notFound.status, 502);
   });
 
+  test('PDF chapters record where each page starts, and older imports '
+      'get them filled in', () async {
+    final book = await createBook(totalPages: 4);
+    final up = await send(
+      'POST',
+      '/api/books/${book.id}/virtual-copy/upload?fileName=valley.pdf',
+      rawBody: buildSimplePdf([
+        'Chapter 1 The Letter. It was a bright cold day in the valley.',
+        'The letter went on for another page about the old mill.',
+        'Chapter 2 The Ledger. Morning came grey and quiet over the hills.',
+      ]),
+    );
+    expect(up.status, 201, reason: up.json.toString());
+
+    Future<List<VirtualChapter>> chapters() async =>
+        VirtualCopyOverview.fromJson(
+          (await send(
+                'GET',
+                '/api/books/${book.id}/virtual-copy',
+              )).json['overview']
+              as Map<String, dynamic>,
+        ).chapters;
+    Future<String> textOf(
+      VirtualChapter ch,
+    ) async => ChapterContentSlice.fromJson(
+      (await send(
+            'GET',
+            '/api/books/${book.id}/chapters/${ch.chapterIndex}?readAhead=true',
+          )).json['chapter']
+          as Map<String, dynamic>,
+    ).visibleText;
+
+    final first = (await chapters()).firstWhere(
+      (c) => c.title.contains('Letter'),
+    );
+    expect((first.startPdfPage, first.endPdfPage), (1, 2));
+    final text = await textOf(first);
+    expect(first.pdfPageStarts, [
+      first.startCharOffset,
+      first.startCharOffset + text.indexOf('The letter went on'),
+    ]);
+
+    await db.pool.execute(
+      Sql.named(
+        'UPDATE virtual_chapters SET pdf_page_starts = NULL '
+        'WHERE user_id = @u::uuid',
+      ),
+      parameters: {'u': tenantAId},
+    );
+    expect((await chapters()).first.pdfPageStarts, isEmpty);
+    await ChapterBackfill(db, onlyUserId: tenantAId, log: (_) {}).run();
+    expect(
+      (await chapters())
+          .firstWhere((c) => c.title.contains('Letter'))
+          .pdfPageStarts,
+      first.pdfPageStarts,
+    );
+  });
   test('PDF calibration re-aligns via page offset', () async {
     final book = await createBook(totalPages: 3);
     final pdf = buildSimplePdf([

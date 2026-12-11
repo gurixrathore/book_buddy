@@ -80,6 +80,14 @@ class PdfParser {
       for (var p = first; p <= last && p <= styledPages.length; p++)
         ...styledPages[p - 1],
     ];
+    // Only when every page's words are known, so they line up with pages.
+    List<List<String>> pageWordsFor(int first, int last) =>
+        last > styledPages.length
+        ? const []
+        : [
+            for (var p = first; p <= last; p++)
+              [for (final w in styledPages[p - 1]) w.text],
+          ];
     List<RawChapterDraft> drafts;
     if (starts.length >= 2) {
       drafts = [];
@@ -92,6 +100,7 @@ class PdfParser {
             endPdfPage: starts.first.page - 1,
             imageHints: imagesFor(1, starts.first.page - 1),
             styleWords: wordsFor(1, starts.first.page - 1),
+            pageWords: pageWordsFor(1, starts.first.page - 1),
           ),
         );
       }
@@ -107,6 +116,7 @@ class PdfParser {
             headingHints: hintsFor(starts[i].title, first, last),
             imageHints: imagesFor(first, last),
             styleWords: wordsFor(first, last),
+            pageWords: pageWordsFor(first, last),
           ),
         );
       }
@@ -133,6 +143,12 @@ class PdfParser {
             styleWords: d.startPdfPage == null
                 ? const []
                 : wordsFor(d.startPdfPage!, d.endPdfPage ?? d.startPdfPage!),
+            pageWords: d.startPdfPage == null
+                ? const []
+                : pageWordsFor(
+                    d.startPdfPage!,
+                    d.endPdfPage ?? d.startPdfPage!,
+                  ),
             headingHints: d.startPdfPage == null
                 ? const []
                 : sectionHintsFromType(
