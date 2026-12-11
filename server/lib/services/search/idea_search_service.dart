@@ -64,6 +64,8 @@ class IdeaSearchService {
     bool includeUnread = false,
   }) async {
     final q = query.trim();
+    // Searching by idea is what opts the shelf into indexing.
+    await index.optIn(tenant);
     await index.refresh(tenant);
     var status = await index.status(tenant);
 

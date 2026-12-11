@@ -8,7 +8,7 @@ Unlike traditional reading trackers that only log page counts, Book Buddy option
 - **Rich annotations, line highlights, manual notes, and connected references** (highlight specific lines in virtual or physical copies, layer additional commentary and standalone notes, and link passages to other books on your shelf, external books, or web/academic sources with bi-directional backlinks).
 - **Cool-Down Trivia** before shelving a book to reinforce what you just read (encoding & active recall).
 - **Warm-Up Trivia** before resuming a book to measure retention and refresh your memory before diving back in.
-- **Vector-Ready, Multi-Tenant Postgres Foundation:** Built on PostgreSQL (`pgvector/pgvector`) with tenant-scoped schemas (`user_id` isolation, auth middleware seams, and per-user AI/storage scoping) from day one—keeping personal use effortless today while enabling future **idea-based semantic search** and a **paid multi-user SaaS subscription model** without database rewrites.
+- **Vector-Ready, Multi-Tenant Postgres Foundation:** Built on PostgreSQL (`pgvector/pgvector`) with tenant-scoped schemas (`user_id` isolation, auth middleware seams, and per-user AI/storage scoping) from day one—keeping personal use effortless today, powering **idea-based semantic search** across the shelf (Milestone 9), and enabling a future **paid multi-user SaaS subscription model** without database rewrites.
 
 ---
 
@@ -19,7 +19,7 @@ Unlike traditional reading trackers that only log page counts, Book Buddy option
   - **Database:** PostgreSQL 17 (`pgvector/pgvector:pg17` via `docker-compose.yml` for local development, portable to managed cloud Postgres such as Cloud SQL, Supabase, or Neon). Uses native `UUID`, `JSONB`, `TIMESTAMPTZ`, tenant-prefixed composite indexes, full-text search indexes, and pre-enables the `vector` extension.
   - **Thin Backend (`server/`):** A lightweight Dart HTTP/JSON service (`shelf` + `shelf_router` + `postgres`) sharing pure-Dart domain DTOs (`packages/shared`) with the Flutter app. Keeps database credentials, platform LLM keys, and tenant boundaries enforced server-side.
   - **Client Caching:** The Flutter client caches cover thumbnails and active view state locally (keyed by active server/account) for snappy UI transitions and configurable server base URL (`localhost`, Android emulator `10.0.2.2`, LAN IP, or deployed SaaS HTTPS endpoint).
-- **Pluggable & Meter-Ready AI Architecture:** All LLM features sit behind an abstract `AiProvider` interface on the backend. AI configuration is stored per-user (`user_settings`) with a server-level fallback (`GEMINI_API_KEY`), supporting both personal/BYOK usage now and platform-managed subscription quotas later (recording token counts per generation). v1 ships with a **Gemini API** implementation (defaulting to `gemini-3.7-flash`, configurable to `gemini-3.5-flash-lite` or `gemini-3.1-pro-preview`). Additional providers—and future embedding providers (`gemini-embedding-2` / `gemini-embedding-001`)—can be swapped or added cleanly.
+- **Pluggable & Meter-Ready AI Architecture:** All LLM features sit behind an abstract `AiProvider` interface on the backend. AI configuration is stored per-user (`user_settings`) with a server-level fallback (`GEMINI_API_KEY`), supporting both personal/BYOK usage now and platform-managed subscription quotas later (recording token counts per generation). v1 ships with a **Gemini API** implementation (defaulting to `gemini-3.7-flash`, configurable to `gemini-3.5-flash-lite` or `gemini-3.1-pro-preview`). Embeddings for searching the shelf by idea go through a matching `EmbeddingProvider` interface (Gemini `gemini-embedding-2` by default; `gemini-embedding-001` also supported). Additional providers can be swapped or added cleanly.
 - **Hard Spoiler Boundary:** The system never relies solely on prompt instructions ("don't spoil past page X") to avoid spoilers. Instead, the text engine **slices the virtual text strictly up to the reader's resolved bookmark position** in code before sending context to the `AiProvider`.
 
 ---
@@ -125,6 +125,14 @@ Available whenever a virtual copy is linked and progress > 0:
    - Default 3–5 multiple-choice questions (4 options each) per quiz.
    - Structured JSON response from `AiProvider`: question prompt, 4 choices, correct index, brief text-grounded explanation, and chapter reference.
    - Immediate per-question feedback + end-of-quiz **Retention Score** (`e.g., 4/5 — 80%`) persisted in history so readers can view retention trends per book.
+
+### 3.10 Search the Shelf by Idea
+> *"I remember reading an interesting idea about urban feedback loops or survivorship bias, and I want to find it on my shelf—even if I don't remember the exact words or which book it was in."*
+1. **Idea Mode on the Shelf:** A lightbulb button in the shelf search field switches it from filtering by title/author/ISBN to describing an idea. Searches run when the reader presses Enter (each one asks the embedding model), with example ideas to start from.
+2. **What Is Searched:** Each book's title, authors and description; ~400-word overlapping passages of its linked virtual copy; and the reader's own highlights and notes.
+3. **Results:** Books ranked by how well they match, each with up to 3 matching passages, notes or descriptions (query words in bold). Tapping a passage opens that chapter at the passage; tapping a note opens the Notebook; tapping the book opens it on the shelf.
+4. **Spoiler Safety:** By default a passage only counts if it ends before the book's current bookmark (finished books count as read). Strong matches past the bookmark are only counted (*"3 strong matches are past your bookmarks"*); their text is never sent to the app unless the reader taps **Show them** and confirms. Each new search starts spoiler-safe again. Descriptions and the reader's own notes are always searched.
+5. **Indexing & Fallbacks:** The reader's first idea search opts the shelf in; from then on it is indexed in the background (see §6 and §7.1) and the results show progress while it runs, then search again when it finishes. Without an API key, or while the model is unavailable, results match the reader's words only, with a note saying so.
 
 ---
 
@@ -241,6 +249,11 @@ Initial migrations run `CREATE EXTENSION IF NOT EXISTS "pgcrypto";` and `CREATE 
 - **`trivia_questions`:** `id UUID PK`, `session_id UUID REFERENCES trivia_sessions(id) ON DELETE CASCADE`, `question_order INTEGER`, `question_text TEXT`, `options JSONB`, `correct_option_index INTEGER`, `selected_option_index INTEGER`, `explanation TEXT`, `chapter_label TEXT`.
 - **`ai_usage_events` (Metering Seam for Future Subscriptions):** `id UUID PK`, `user_id UUID NOT NULL REFERENCES users(id)`, `feature TEXT` (`summary` \| `trivia` \| `embedding`), `provider_id TEXT`, `model_id TEXT`, `prompt_tokens INTEGER`, `completion_tokens INTEGER`, `used_byok BOOLEAN DEFAULT false`, `created_at TIMESTAMPTZ`.
 
+### `knowledge_embeddings` & `knowledge_index_state` (Search the Shelf by Idea)
+- **`user_settings.idea_search_started_at`** `TIMESTAMPTZ`: when the reader first searched by idea (NULL: never). Background indexing only runs for readers who have.
+- **`knowledge_embeddings`:** one row per searchable piece of a book. `id UUID PK`, `user_id UUID NOT NULL REFERENCES users(id) ON DELETE CASCADE`, `book_id UUID NOT NULL REFERENCES books(id) ON DELETE CASCADE`, `source_type TEXT` (`book_synopsis` \| `virtual_chunk` \| `annotation` \| `chapter_summary`, the last reserved), `source_key TEXT` (stable key within the book: `''` for the synopsis, `<chapter>:<start offset>` for passages, the annotation id for notes), `source_id UUID`, `chapter_index INTEGER`, `chapter_title TEXT`, `page_number INTEGER`, `start_char_offset INTEGER`, `end_char_offset INTEGER` (book-wide virtual-copy offsets), `content TEXT`, `content_hash TEXT`, `embedding vector(768)` (NULL until embedded or after the text changes), `embedding_model TEXT`, generated `search_tsv TSVECTOR`, `created_at` / `updated_at TIMESTAMPTZ`; `UNIQUE (user_id, book_id, source_type, source_key)`. Indexed with HNSW (`USING hnsw (embedding vector_cosine_ops)`), GIN on `search_tsv`, and a partial index on rows still waiting for an embedding. Every query filters on `user_id`.
+- **`knowledge_index_state`:** `(user_id, book_id, source_type) PK`, `signature TEXT`, `indexed_at TIMESTAMPTZ` — what each book's rows were last built from, so only books whose details, text or notes changed are rebuilt.
+
 ---
 
 ## 5. Backend REST API & Pluggable Interfaces
@@ -257,6 +270,8 @@ Initial migrations run `CREATE EXTENSION IF NOT EXISTS "pgcrypto";` and `CREATE 
 - `POST/GET /api/books/:id/summaries` — Spoiler-safe chapter, rollup, and session-delta summaries.
 - `POST /api/books/:id/trivia/generate` & `PATCH /api/trivia-sessions/:sessionId` — Cool-Down & Warm-Up quiz generation and score persistence.
 - `GET/PUT /api/settings/ai` — Inspect/configure active `AiProvider`, model ID, and API key status.
+- `GET /api/search/ideas?q=...&includeUnread=true` — Search the shelf by idea: books ranked by meaning + words, each with its best passages, notes or description; passages past the bookmark are only counted unless `includeUnread=true`.
+- `GET /api/search/ideas/status` — Idea index progress (pieces indexed / total, indexing, last error); starts indexing anything new.
 
 ### 5.2 External Book & Free Ebook Catalogs
 - **Google Books API v1:** `GET https://www.googleapis.com/books/v1/volumes?q=...`
@@ -281,10 +296,29 @@ abstract interface class AiProvider {
   - Default model: `gemini-3.7-flash` (1M context window, fast & high-accuracy) with toggle for `gemini-3.5-flash-lite` or `gemini-3.1-pro-preview`.
   - Hierarchical summarization strategy: caches completed chapter summaries in `virtual_chapters.cached_full_summary` so subsequent "summarize all chapters up to bookmark" requests only summarize newly read chapters + synthesize the rollup.
 
+### 5.4 Pluggable `EmbeddingProvider` Contract
+```dart
+enum EmbeddingTask { document, query }
+
+abstract class EmbeddingProvider {
+  String get id; // matches the AiProvider id, e.g. 'gemini'
+
+  Future<EmbeddingResult> embed({
+    required String apiKey,
+    required String model,
+    required List<EmbeddingInput> inputs, // text + optional title
+    required EmbeddingTask task,
+    required int dimensions,
+  });
+}
+```
+- **Default Implementation (`GeminiAiProvider`):** REST `batchEmbedContents` (up to 100 texts per call) with `gemini-embedding-2` at 768 dimensions. That model takes the task written into the text (`task: search result | query: …` for queries, `title: … | text: …` for passages); `gemini-embedding-001` gets `taskType` and `title` fields instead. Vectors are scaled to unit length. Errors map to the same `AiProviderException` kinds as text generation, with retries on overload and rate limits.
+
 ---
 
 ## 6. Non-Functional Requirements, Privacy & Guardrails
 - **Copyright & Legal Respect:** v1 explicitly targets user-owned local files and freely available public-domain / open-licensed online ebooks (e.g., Project Gutenberg, Standard Ebooks). Virtual text stays in the user's Postgres database / local server storage and is only sent in bounded slices to the user's configured AI provider on explicit user request.
+- **Idea Search Is Opt-In:** Searching the shelf by idea needs the shelf's text embedded, so nothing is sent to the embedding model until the reader first searches by idea (recorded in `user_settings.idea_search_started_at`). From then on, when an AI key is available, the server sends book descriptions, virtual-copy passages and the reader's highlights/notes to the configured embedding model in the background (after changes to books, ebooks or notes, and while a search finds the index incomplete), and stores the vectors in the user's own Postgres. Embedding calls are metered in `ai_usage_events`.
 - **Zero-Friction Core Loop:** Adding a book, tapping a cover to see the last page read, taking notes/highlights, and updating a bookmark work **without an AI API key configured**. AI features gracefully prompt to configure an API key only when invoked.
 - **Responsive Adaptive Layout:** Single-column mobile navigation on Android/iOS; spacious multi-column bookshelf grid and master-detail Reading Hub on macOS Desktop.
 
@@ -292,11 +326,13 @@ abstract interface class AiProvider {
 
 ## 7. Future Roadmap (Out of v1 Scope, Enabled by Architecture)
 
-### 7.1 Idea-Based Semantic Search Across the Bookshelf (`pgvector`) — *Planned Next*
+### 7.1 Idea-Based Semantic Search Across the Bookshelf (`pgvector`) — *Shipped in Milestone 9*
 > **Goal:** *"I remember reading an interesting idea about urban feedback loops or survivorship bias, and I want to search my bookshelf by concept/idea—even if I don't remember the exact words or which book it was in."*
 
-Because PostgreSQL runs with the `pgvector` extension enabled from day one and already stores normalized `virtual_chapters`, `annotations` (`highlighted_text` + `note_text`), `summaries`, and `books.description`, semantic search will layer cleanly onto the existing schema without migration churn:
-- **Planned `knowledge_embeddings` Table (Tenant-Scoped):**
+Shipped as planned below, with these differences: rows store the full piece text (`content`) rather than a preview, plus a stable `source_key`, `content_hash` and `embedding_model` so unchanged pieces keep their vectors; stored chapter summaries are not indexed yet; finished books count as read; and strong matches past the bookmark are counted for the reader instead of silently dropped. See §3.10 (user flow), §4 (`knowledge_embeddings`), §5.1 (endpoints) and §5.4 (`EmbeddingProvider`).
+
+Because PostgreSQL runs with the `pgvector` extension enabled from day one and already stores normalized `virtual_chapters`, `annotations` (`highlighted_text` + `note_text`), `summaries`, and `books.description`, semantic search layered cleanly onto the existing schema without migration churn:
+- **`knowledge_embeddings` Table (Tenant-Scoped):**
   - `id UUID PK`, `user_id UUID NOT NULL REFERENCES users(id) ON DELETE CASCADE`, `book_id UUID REFERENCES books(id)`, `source_type TEXT` (`book_synopsis` \| `virtual_chunk` \| `annotation` \| `chapter_summary`), `source_id UUID`, `chapter_index INTEGER`, `start_char_offset INTEGER`, `end_char_offset INTEGER`, `text_preview TEXT`, `embedding vector(768)` (or configurable dimension matching the active embedding model), indexed via HNSW (`USING hnsw (embedding vector_cosine_ops)`) with strict `WHERE user_id = $userId` tenant filtering.
 - **Pluggable `EmbeddingProvider` Extension:**
   - Extends the pluggable AI layer (e.g., Gemini `gemini-embedding-2` or `gemini-embedding-001`) to embed book synopses, user highlights/notes, chapter summaries, and overlapping ~400-word chunks of linked virtual copies asynchronously upon ingestion/creation.

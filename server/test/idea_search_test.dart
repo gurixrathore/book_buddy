@@ -542,7 +542,7 @@ void main() {
       await saveKey();
       await addBook('Systems', description: 'Feedback loops.');
       await addBook('Garden', description: 'Roses.');
-      await router.ideaIndex.whenIdle(tenantA);
+      await router.ideaIndex.refresh(tenantA);
       await db.pool.execute(
         Sql.named(
           'UPDATE knowledge_embeddings SET embedding = NULL '
@@ -583,6 +583,51 @@ void main() {
       expect((await patient.status(tenantA)).lastError, 'bad');
     });
 
+    test('sends nothing to the model before the first idea search', () async {
+      await saveKey();
+      final bookId = await addBook(
+        'The Valley Mill',
+        description: 'A family secret.',
+        link: true,
+      );
+      final note = await send(
+        'POST',
+        '/api/books/$bookId/annotations',
+        body: {'kind': 'note', 'noteText': 'Who is the father?'},
+      );
+      expect(note.status, 201, reason: note.json.toString());
+      // Give the after-change check time to run.
+      await Future<void>.delayed(const Duration(milliseconds: 300));
+      await router.ideaIndex.whenIdle(tenantA);
+      expect(await router.ideaIndex.isOptedIn(tenantA), isFalse);
+      expect(embedder.calls, isEmpty);
+
+      // Asking for progress isn't searching: still nothing embedded.
+      final status = await send('GET', '/api/search/ideas/status');
+      expect(status.status, 200);
+      await router.ideaIndex.whenIdle(tenantA);
+      expect(embedder.calls, isEmpty);
+
+      // The first search opts in and indexes the shelf...
+      await search('a parent kept secret');
+      await router.ideaIndex.whenIdle(tenantA);
+      expect(await router.ideaIndex.isOptedIn(tenantA), isTrue);
+      expect(embedder.calls, isNotEmpty);
+      expect((await router.ideaIndex.status(tenantA)).complete, isTrue);
+
+      // ...and from then on changes are indexed without another search.
+      embedder.calls.clear();
+      await addBook('Systems of the Street', description: 'Traffic loops.');
+      for (var i = 0; i < 40 && embedder.calls.isEmpty; i++) {
+        await Future<void>.delayed(const Duration(milliseconds: 50));
+      }
+      await router.ideaIndex.whenIdle(tenantA);
+      expect(
+        embedder.calls.expand((c) => c.inputs).map((i) => i.title),
+        contains('Systems of the Street'),
+      );
+    });
+
     test('rejects an empty idea', () async {
       final res = await send('GET', '/api/search/ideas?q=%20');
       expect(res.status, 400);
@@ -591,14 +636,25 @@ void main() {
     test('status endpoint reports progress', () async {
       await saveKey();
       await addBook('Systems', description: 'Loops.');
-      final res = await send('GET', '/api/search/ideas/status');
-      expect(res.status, 200);
-      final status = IdeaIndexStatus.fromJson(
-        res.json['status'] as Map<String, dynamic>,
-      );
-      expect(status.totalPieces, 1);
+      Future<IdeaIndexStatus> status() async {
+        final res = await send('GET', '/api/search/ideas/status');
+        expect(res.status, 200);
+        return IdeaIndexStatus.fromJson(
+          res.json['status'] as Map<String, dynamic>,
+        );
+      }
+
+      // Counted, but not embedded until the reader searches by idea.
+      var current = await status();
+      expect(current.totalPieces, 1);
       await router.ideaIndex.whenIdle(tenantA);
-      expect((await router.ideaIndex.status(tenantA)).complete, isTrue);
+      expect((await status()).embeddedPieces, 0);
+
+      await router.ideaIndex.optIn(tenantA);
+      current = await status();
+      expect(current.totalPieces, 1);
+      await router.ideaIndex.whenIdle(tenantA);
+      expect((await status()).complete, isTrue);
     });
   });
 }

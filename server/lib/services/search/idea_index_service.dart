@@ -77,9 +77,49 @@ class IdeaIndexService {
     }
   }
 
+  /// Records that [tenant] searched by idea, which opts their shelf into
+  /// background indexing from then on (see [scheduleIfOptedIn]).
+  Future<void> optIn(TenantContext tenant) {
+    return _db.withTenantTx(tenant, (tx) async {
+      await tx.execute(
+        Sql.named('''
+          INSERT INTO user_settings (user_id, idea_search_started_at)
+          VALUES (@userId::uuid, NOW())
+          ON CONFLICT (user_id) DO UPDATE SET idea_search_started_at =
+            COALESCE(user_settings.idea_search_started_at, NOW())
+        '''),
+        parameters: {'userId': tenant.userId},
+      );
+    });
+  }
+
+  /// Whether [tenant] has ever searched by idea. Until they have, nothing
+  /// of theirs is sent to the embedding model.
+  Future<bool> isOptedIn(TenantContext tenant) {
+    return _db.withTenantTx(tenant, (tx) async {
+      final rows = await tx.execute(
+        Sql.named('''
+          SELECT 1 FROM user_settings
+          WHERE user_id = @userId::uuid
+            AND idea_search_started_at IS NOT NULL
+        '''),
+        parameters: {'userId': tenant.userId},
+      );
+      return rows.isNotEmpty;
+    });
+  }
+
+  /// [schedule], but only for a reader who has searched by idea: changes to
+  /// a shelf never start indexing (and so never send its text to the
+  /// embedding model) before the reader asks for idea search.
+  Future<void> scheduleIfOptedIn(TenantContext tenant) async {
+    if (!ai.canEmbed) return;
+    if (await isOptedIn(tenant)) schedule(tenant);
+  }
+
   /// Starts (or queues another round of) refreshing and embedding
   /// [tenant]'s shelf in the background. Does nothing when this server has
-  /// no embedding provider.
+  /// no embedding provider. Callers make sure the reader opted in.
   void schedule(TenantContext tenant) {
     if (!ai.canEmbed) return;
     final userId = tenant.userId;
