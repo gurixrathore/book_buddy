@@ -122,6 +122,12 @@ void main() {
         equals(['The Letter', 'The Ledger', 'The Truth']),
       );
       expect(book.chapters[1].extractedText, contains('ledger filled'));
+      // Each chapter knows the file in the book it comes from.
+      expect(book.chapters.map((c) => c.sourcePath).toList(), [
+        'OEBPS/text/ch1.xhtml',
+        'OEBPS/text/ch2.xhtml',
+        'OEBPS/text/ch3.xhtml',
+      ]);
     });
 
     test('rejects archives without container.xml', () {

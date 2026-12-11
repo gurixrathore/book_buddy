@@ -502,6 +502,44 @@ void main() {
       first.pdfPageStarts,
     );
   });
+  test('EPUB chapters record the file they come from, and older imports '
+      'get it filled in', () async {
+    final book = await createBook(totalPages: 3);
+    final up = await send(
+      'POST',
+      '/api/books/${book.id}/virtual-copy/upload?fileName=valley.epub',
+      rawBody: buildEpub(),
+    );
+    expect(up.status, 201, reason: up.json.toString());
+
+    Future<List<String?>> sources() async => [
+      for (final ch in VirtualCopyOverview.fromJson(
+        (await send(
+              'GET',
+              '/api/books/${book.id}/virtual-copy',
+            )).json['overview']
+            as Map<String, dynamic>,
+      ).chapters)
+        ch.sourcePath,
+    ];
+    const expected = [
+      'OEBPS/text/ch1.xhtml',
+      'OEBPS/text/ch2.xhtml',
+      'OEBPS/text/ch3.xhtml',
+    ];
+    expect(await sources(), expected);
+
+    await db.pool.execute(
+      Sql.named(
+        'UPDATE virtual_chapters SET source_path = NULL '
+        'WHERE user_id = @u::uuid',
+      ),
+      parameters: {'u': tenantAId},
+    );
+    expect(await sources(), [null, null, null]);
+    await ChapterBackfill(db, onlyUserId: tenantAId, log: (_) {}).run();
+    expect(await sources(), expected);
+  });
   test('PDF calibration re-aligns via page offset', () async {
     final book = await createBook(totalPages: 3);
     final pdf = buildSimplePdf([

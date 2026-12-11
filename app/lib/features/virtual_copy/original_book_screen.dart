@@ -9,16 +9,20 @@ import 'package:pdfrx/pdfrx.dart';
 import '../../app/book_pages.dart';
 import '../../core/api_client.dart';
 import '../../core/widgets/error_state.dart';
+import 'epub_book_screen.dart';
+import 'original_book_common.dart';
 import 'paged_pdf_layout.dart';
 import 'pdf_chapter_mapping.dart';
 
-/// The book in its original layout (PDF pages as published), with pages
-/// past the reader's bookmark covered until they choose to read ahead.
-class OriginalBookScreen extends ConsumerStatefulWidget {
+/// The book in its original layout (PDF pages, or an EPUB as its publisher
+/// styled it), with pages past the reader's bookmark covered until they
+/// choose to read ahead.
+class OriginalBookScreen extends ConsumerWidget {
   const OriginalBookScreen({
     super.key,
     required this.bookId,
     this.initialPdfPage,
+    this.initialCharOffset,
   });
 
   final String bookId;
@@ -26,13 +30,31 @@ class OriginalBookScreen extends ConsumerStatefulWidget {
   /// PDF page to open at (1-based); defaults to the bookmark's page.
   final int? initialPdfPage;
 
+  /// Book-wide character to open an EPUB at; defaults to the bookmark.
+  final int? initialCharOffset;
+
   @override
-  ConsumerState<OriginalBookScreen> createState() => _OriginalBookScreenState();
+  Widget build(BuildContext context, WidgetRef ref) {
+    final copy = ref.watch(virtualCopyProvider(bookId)).valueOrNull;
+    if (copy?.virtualCopy.format == VirtualCopyFormat.epub) {
+      return EpubBookScreen(
+        bookId: bookId,
+        initialCharOffset: initialCharOffset,
+      );
+    }
+    return _PdfBookScreen(bookId: bookId, initialPdfPage: initialPdfPage);
+  }
 }
 
-/// The last downloaded book file, so moving between the chapter view and
-/// this one doesn't download it again.
-({String key, Uint8List bytes})? _lastFile;
+class _PdfBookScreen extends ConsumerStatefulWidget {
+  const _PdfBookScreen({required this.bookId, this.initialPdfPage});
+
+  final String bookId;
+  final int? initialPdfPage;
+
+  @override
+  ConsumerState<_PdfBookScreen> createState() => _OriginalBookScreenState();
+}
 
 /// Last PDF page the reader can see without spoilers: the bookmark's
 /// printed page moved by the PDF page offset. Without a bookmark, only the
@@ -42,7 +64,7 @@ int spoilerSafePdfPageLimit({int? bookmarkPage, required int pdfPageOffset}) {
   return limit < 1 ? 1 : limit;
 }
 
-class _OriginalBookScreenState extends ConsumerState<OriginalBookScreen> {
+class _OriginalBookScreenState extends ConsumerState<_PdfBookScreen> {
   final _controller = PdfViewerController();
   Uint8List? _bytes;
   Object? _error;
@@ -182,12 +204,12 @@ class _OriginalBookScreenState extends ConsumerState<OriginalBookScreen> {
   }
 
   Future<void> _load(VirtualCopy copy) async {
-    final key = '${copy.id}@${copy.updatedAt.toIso8601String()}';
+    final key = bookFileKey(copy);
     if (_loadingKey == key) return;
     _loadingKey = key;
-    final cached = _lastFile;
-    if (cached != null && cached.key == key) {
-      setState(() => _bytes = cached.bytes);
+    final cached = cachedBookFile(copy);
+    if (cached != null) {
+      setState(() => _bytes = cached);
       return;
     }
     setState(() {
@@ -196,17 +218,14 @@ class _OriginalBookScreenState extends ConsumerState<OriginalBookScreen> {
       _progress = null;
     });
     try {
-      final bytes = await ref
-          .read(apiClientProvider)
-          .downloadVirtualCopyFile(
-            widget.bookId,
-            onProgress: (got, total) {
-              if (mounted && total > 0) {
-                setState(() => _progress = got / total);
-              }
-            },
-          );
-      _lastFile = (key: key, bytes: bytes);
+      final bytes = await downloadBookFile(
+        ref,
+        widget.bookId,
+        copy,
+        onProgress: (p) {
+          if (mounted) setState(() => _progress = p);
+        },
+      );
       if (mounted && _loadingKey == key) setState(() => _bytes = bytes);
     } catch (e) {
       // Stays failed until the reader retries.
@@ -215,27 +234,8 @@ class _OriginalBookScreenState extends ConsumerState<OriginalBookScreen> {
   }
 
   Future<void> _enableReadAhead() async {
-    final ok = await showDialog<bool>(
-      context: context,
-      builder: (ctx) => AlertDialog(
-        title: const Text('Show pages past your bookmark?'),
-        content: const Text(
-          'These are pages you haven’t reached yet and may include spoilers.',
-        ),
-        actions: [
-          TextButton(
-            onPressed: () => Navigator.pop(ctx, false),
-            child: const Text('Stay spoiler-safe'),
-          ),
-          FilledButton(
-            key: const Key('confirm_original_read_ahead'),
-            onPressed: () => Navigator.pop(ctx, true),
-            child: const Text('Show them'),
-          ),
-        ],
-      ),
-    );
-    if (ok == true && mounted) setState(() => _readAhead = true);
+    final ok = await confirmReadAhead(context);
+    if (ok && mounted) setState(() => _readAhead = true);
   }
 
   Future<void> _showChapters(List<VirtualChapter> chapters, int limit) async {
@@ -363,11 +363,11 @@ class _OriginalBookScreenState extends ConsumerState<OriginalBookScreen> {
         ),
         data: (overview) {
           if (overview == null) {
-            return const _Message('This book has no virtual copy yet.');
+            return const CenteredMessage('This book has no virtual copy yet.');
           }
           if (overview.virtualCopy.format != VirtualCopyFormat.pdf) {
-            return const _Message(
-              'Original pages are available for PDF books for now.',
+            return const CenteredMessage(
+              'Original pages are available for PDF and EPUB books.',
             );
           }
           if (_error != null) {
@@ -381,21 +381,7 @@ class _OriginalBookScreenState extends ConsumerState<OriginalBookScreen> {
             );
           }
           final bytes = _bytes;
-          if (bytes == null) {
-            return Center(
-              child: SizedBox(
-                width: 240,
-                child: Column(
-                  mainAxisSize: MainAxisSize.min,
-                  children: [
-                    LinearProgressIndicator(value: _progress),
-                    const SizedBox(height: 12),
-                    const Text('Downloading the book…'),
-                  ],
-                ),
-              ),
-            );
-          }
+          if (bytes == null) return BookDownloadProgress(progress: _progress);
           final bookmarkPdfPage = book?.currentBookmark == null ? null : limit;
           final start = widget.initialPdfPage ?? bookmarkPdfPage ?? 1;
           return LayoutBuilder(
@@ -447,7 +433,7 @@ class _OriginalBookScreenState extends ConsumerState<OriginalBookScreen> {
             if (!_readAhead && pdfPage.pageNumber > limit)
               Positioned.fill(
                 child: IgnorePointer(
-                  child: _LockedPage(
+                  child: LockedPage(
                     key: Key('locked_page_${pdfPage.pageNumber}'),
                   ),
                 ),
@@ -455,49 +441,4 @@ class _OriginalBookScreenState extends ConsumerState<OriginalBookScreen> {
           ],
         ),
       );
-}
-
-class _LockedPage extends StatelessWidget {
-  const _LockedPage({super.key});
-
-  @override
-  Widget build(BuildContext context) {
-    final scheme = Theme.of(context).colorScheme;
-    // Near the top, so it shows while the page's start is on screen.
-    return ColoredBox(
-      color: scheme.surfaceContainerLow,
-      child: Align(
-        alignment: const Alignment(0, -0.7),
-        child: Padding(
-          padding: const EdgeInsets.all(16),
-          child: Column(
-            mainAxisSize: MainAxisSize.min,
-            children: [
-              Icon(Icons.lock_outline_rounded, color: scheme.outline),
-              const SizedBox(height: 8),
-              Text(
-                'Past your bookmark',
-                textAlign: TextAlign.center,
-                style: TextStyle(color: scheme.onSurfaceVariant),
-              ),
-            ],
-          ),
-        ),
-      ),
-    );
-  }
-}
-
-class _Message extends StatelessWidget {
-  const _Message(this.text);
-
-  final String text;
-
-  @override
-  Widget build(BuildContext context) => Center(
-    child: Padding(
-      padding: const EdgeInsets.all(24),
-      child: Text(text, textAlign: TextAlign.center),
-    ),
-  );
 }

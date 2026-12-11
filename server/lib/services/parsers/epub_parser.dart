@@ -112,6 +112,7 @@ class EpubParser {
           headingHints: extracted.hints,
           imageHints: extracted.images,
           styleMarks: extracted.styles,
+          sourcePath: manifestItem.path,
         ),
       );
     }

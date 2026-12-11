@@ -20,6 +20,7 @@ dependencies:
   url_launcher: ^6.3.1
   file_picker: ^13.6.1
   pdfrx: ^2.4.7
+  flutter_epub_viewer: ^2.2.1
 
 dev_dependencies:
   flutter_test:

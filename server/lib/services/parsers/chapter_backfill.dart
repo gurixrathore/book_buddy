@@ -12,10 +12,10 @@ import 'parsed_book_models.dart';
 import 'style_locator.dart';
 import 'virtual_book_parser.dart';
 
-/// Fills in section headings, pictures, text styling and PDF page starts
-/// for chapters imported before they were recorded
+/// Fills in section headings, pictures, text styling, PDF page starts and
+/// EPUB source files for chapters imported before they were recorded
 /// (`virtual_chapters.headings`, `.images`, `.styles` or `.pdf_page_starts`
-/// is NULL).
+/// is NULL, or `.source_path` for an EPUB).
 ///
 /// Re-reads each book's stored file and finds the headings, pictures and
 /// styling in
@@ -39,7 +39,8 @@ class ChapterBackfill {
         FROM virtual_copies vc
         JOIN virtual_chapters ch ON ch.virtual_copy_id = vc.id
         WHERE (ch.headings IS NULL OR ch.images IS NULL OR ch.styles IS NULL
-               OR ch.pdf_page_starts IS NULL)
+               OR ch.pdf_page_starts IS NULL
+               OR (vc.format = 'epub' AND ch.source_path IS NULL))
           AND vc.parse_status = 'ready'
           AND (@userId::uuid IS NULL OR vc.user_id = @userId::uuid)
       '''),
@@ -56,8 +57,8 @@ class ChapterBackfill {
         if (found != null) {
           _log(
             'Book file $copyId: found ${found.headings} section headings, '
-            '${found.images} pictures, ${found.styles} styled passages and '
-            '${found.pages} PDF page starts',
+            '${found.images} pictures, ${found.styles} styled passages, '
+            '${found.pages} PDF page starts and ${found.sources} source files',
           );
         }
       } catch (e) {
@@ -70,7 +71,8 @@ class ChapterBackfill {
   }
 
   /// Returns how many were found, or null if the file is gone.
-  Future<({int headings, int images, int styles, int pages})?> _backfillCopy(
+  Future<({int headings, int images, int styles, int pages, int sources})?>
+  _backfillCopy(
     String copyId,
     VirtualCopyFormat format,
     String? storedPath,
@@ -87,19 +89,25 @@ class ChapterBackfill {
       Sql.named('''
         SELECT id::text, chapter_index, title, extracted_text,
                headings IS NULL, images IS NULL, styles IS NULL,
-               pdf_page_starts IS NULL
+               pdf_page_starts IS NULL,
+               @epub AND source_path IS NULL
         FROM virtual_chapters
         WHERE virtual_copy_id = @copyId::uuid
           AND (headings IS NULL OR images IS NULL OR styles IS NULL
-               OR pdf_page_starts IS NULL)
+               OR pdf_page_starts IS NULL
+               OR (@epub AND source_path IS NULL))
         ORDER BY chapter_index
       '''),
-      parameters: {'copyId': copyId},
+      parameters: {
+        'copyId': copyId,
+        'epub': format == VirtualCopyFormat.epub,
+      },
     );
     var headingCount = 0;
     var imageCount = 0;
     var styleCount = 0;
     var pageCount = 0;
+    var sourceCount = 0;
     for (final ch in chapters) {
       final match = parsed == null
           ? null
@@ -156,6 +164,18 @@ class ChapterBackfill {
         pageCount += starts.length;
         await _update(ch[0] as String, 'pdf_page_starts', starts);
       }
+      if (ch[8] as bool) {
+        // '' marks the chapter as done when no file matches.
+        final path = match?.sourcePath ?? '';
+        if (path.isNotEmpty) sourceCount++;
+        await _db.pool.execute(
+          Sql.named(
+            'UPDATE virtual_chapters SET source_path = @path '
+            'WHERE id = @id::uuid',
+          ),
+          parameters: {'id': ch[0] as String, 'path': path},
+        );
+      }
     }
     return parsed == null
         ? null
@@ -164,6 +184,7 @@ class ChapterBackfill {
             images: imageCount,
             styles: styleCount,
             pages: pageCount,
+            sources: sourceCount,
           );
   }
 

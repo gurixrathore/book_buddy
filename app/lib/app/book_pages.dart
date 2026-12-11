@@ -37,6 +37,7 @@ Widget? bookPageFor(Uri uri) {
     'original' when s.length == 3 => OriginalBookScreen(
       bookId: bookId,
       initialPdfPage: int.tryParse(q['page'] ?? ''),
+      initialCharOffset: int.tryParse(q['at'] ?? ''),
     ),
     'chapters' when s.length == 4 => ChapterReaderScreen(
       bookId: bookId,

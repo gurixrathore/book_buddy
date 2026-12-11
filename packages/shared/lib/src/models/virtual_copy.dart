@@ -258,6 +258,7 @@ class VirtualChapter {
     this.images = const [],
     this.styles = const [],
     this.pdfPageStarts = const [],
+    this.sourcePath,
   });
 
   final String id;
@@ -286,6 +287,10 @@ class VirtualChapter {
   /// [startPdfPage] + i. Empty when unknown.
   final List<int> pdfPageStarts;
 
+  /// The file inside an EPUB that the chapter comes from (its path in the
+  /// archive); null when unknown or not an EPUB.
+  final String? sourcePath;
+
   factory VirtualChapter.fromJson(Map<String, dynamic> json) {
     return VirtualChapter(
       id: json['id'] as String,
@@ -306,6 +311,7 @@ class VirtualChapter {
       pdfPageStarts: [
         for (final o in json['pdfPageStarts'] as List? ?? const []) o as int,
       ],
+      sourcePath: json['sourcePath'] as String?,
     );
   }
 
@@ -326,6 +332,7 @@ class VirtualChapter {
     'images': [for (final i in images) i.toJson()],
     'styles': [for (final r in styles) r.toJson()],
     'pdfPageStarts': pdfPageStarts,
+    'sourcePath': sourcePath,
   };
 }
 
