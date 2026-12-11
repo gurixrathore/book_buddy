@@ -8,7 +8,7 @@ import '../../core/api_client.dart';
 import '../../core/widgets/error_state.dart';
 import '../notebook/annotation_composer_sheet.dart';
 import '../notebook/annotation_style.dart';
-import '../notebook/annotation_thread_card.dart';
+import '../notebook/annotation_threads_sheet.dart';
 import 'pdf_chapter_mapping.dart';
 
 /// Spoiler-guarded chapter text. Text past the current bookmark is only
@@ -461,57 +461,15 @@ class _ChapterReaderScreenState extends ConsumerState<ChapterReaderScreen> {
     ChapterContentSlice slice, {
     Annotation? only,
   }) async {
-    final threads = threadAnnotations(all).where((t) {
-      if (only != null) return t.root.id == only.id;
-      final a = t.root;
-      return a.chapterIndex == slice.chapterIndex &&
-          (a.startCharOffset == null ||
-              a.startCharOffset! < slice.visibleEndCharOffset);
-    }).toList();
-    await showModalBottomSheet<void>(
-      context: context,
-      isScrollControlled: true,
-      useSafeArea: true,
-      showDragHandle: true,
-      builder: (ctx) => DraggableScrollableSheet(
-        expand: false,
-        initialChildSize: 0.6,
-        maxChildSize: 0.95,
-        builder: (ctx, controller) => Consumer(
-          builder: (ctx, ref, _) {
-            // Re-read so edits made from the sheet show up immediately.
-            final fresh = ref.watch(annotationsProvider(widget.bookId)).valueOrNull ?? all;
-            final ids = threads.map((t) => t.root.id).toSet();
-            final live = threadAnnotations(fresh).where((t) => ids.contains(t.root.id)).toList();
-            return ListView(
-              controller: controller,
-              padding: const EdgeInsets.fromLTRB(12, 0, 12, 24),
-              children: [
-                Padding(
-                  padding: const EdgeInsets.all(8),
-                  child: Text(
-                    only != null ? 'Highlight' : 'Notes in this chapter',
-                    style: Theme.of(ctx).textTheme.titleLarge,
-                  ),
-                ),
-                if (live.isEmpty)
-                  const Padding(
-                    padding: EdgeInsets.all(16),
-                    child: Text(
-                      'Select text and tap Highlight to keep a passage.',
-                    ),
-                  ),
-                for (final t in live)
-                  AnnotationThreadCard(
-                    bookId: widget.bookId,
-                    root: t.root,
-                    replies: t.replies,
-                  ),
-              ],
-            );
-          },
-        ),
-      ),
+    await showAnnotationThreadsSheet(
+      context,
+      bookId: widget.bookId,
+      title: only != null ? 'Highlight' : 'Notes in this chapter',
+      include: (a) => only != null
+          ? a.id == only.id
+          : a.chapterIndex == slice.chapterIndex &&
+                (a.startCharOffset == null ||
+                    a.startCharOffset! < slice.visibleEndCharOffset),
     );
   }
 

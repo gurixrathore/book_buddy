@@ -65,3 +65,34 @@ int? pdfPageForChar(VirtualChapter chapter, int charOffset) {
   );
   return (start + (share * (end - start + 1)).floor()).clamp(start, end);
 }
+
+/// The part of [chapter]'s text (book-wide offsets) on PDF page [page], and
+/// whether it is exact (from the chapter's page starts) or estimated.
+({int start, int end, bool exact}) pdfPageCharRange(
+  VirtualChapter chapter,
+  int page,
+) {
+  final start = charForPdfPage(chapter, page);
+  final last = chapter.endPdfPage ?? chapter.startPdfPage ?? page;
+  final end = page < last
+      ? charForPdfPage(chapter, page + 1)
+      : chapter.endCharOffset;
+  return (
+    start: start,
+    end: end < start ? start : end,
+    exact: _starts(chapter) != null,
+  );
+}
+
+/// The chapters with text on PDF page [page] (one ending and the next
+/// starting can share a page).
+List<VirtualChapter> chaptersOnPdfPage(
+  List<VirtualChapter> chapters,
+  int page,
+) => [
+  for (final ch in chapters)
+    if (ch.startPdfPage != null &&
+        ch.startPdfPage! <= page &&
+        (ch.endPdfPage ?? ch.startPdfPage!) >= page)
+      ch,
+];

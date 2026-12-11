@@ -1,4 +1,3 @@
-import 'package:flutter/gestures.dart';
 import 'package:flutter/services.dart';
 
 import 'package:book_buddy_shared/book_buddy_shared.dart';
@@ -9,10 +8,13 @@ import 'package:pdfrx/pdfrx.dart';
 import '../../app/book_pages.dart';
 import '../../core/api_client.dart';
 import '../../core/widgets/error_state.dart';
+import '../notebook/annotation_composer_sheet.dart';
+import '../notebook/annotation_style.dart';
+import '../notebook/annotation_threads_sheet.dart';
 import 'epub_book_screen.dart';
 import 'original_book_common.dart';
-import 'paged_pdf_layout.dart';
 import 'pdf_chapter_mapping.dart';
+import 'pdf_highlights.dart';
 
 /// The book in its original layout (PDF pages, or an EPUB as its publisher
 /// styled it), with pages past the reader's bookmark covered until they
@@ -74,93 +76,255 @@ class _OriginalBookScreenState extends ConsumerState<_PdfBookScreen> {
   int? _page;
   int? _pageCount;
 
-  /// Pages one at a time, each filling the view.
-  final _paged = PagedPdfLayout();
-  late final _physics = PagedScrollPhysics(isFitted: _isFitted);
-  DateTime _lastWheelTurn = DateTime(0);
+  /// As of the last build: the last page readable without read-ahead, and
+  /// how far PDF page numbers are ahead of the book's printed ones.
+  int _limit = 1;
+  int _pageOffset = 0;
 
-  int? _currentPage() => _page;
+  /// Pages lined up with the stored text, and the highlights drawn on them.
+  PdfTextMapper? _mapper;
+  final _mappedPages = <int, PdfMappedPage>{};
+  final _marks = <int, List<PdfPageMark>>{};
+  late final _paintCallbacks = <PdfViewerPagePaintCallback>[_paintMarks];
 
-  /// Whether a whole page fills the view (not zoomed in).
-  bool _isFitted() =>
-      !_controller.isReady ||
-      PagedPdfLayout.isFitted(
-        _controller.layout,
-        _controller.viewSize,
-        _controller.currentZoom,
+  bool _isLocked(int page) => !_readAhead && page > _limit;
+
+  PdfTextMapper _mapperFor(List<VirtualChapter> chapters) {
+    final current = _mapper;
+    if (current != null && identical(current.chapters, chapters)) {
+      return current;
+    }
+    _mappedPages.clear();
+    _marks.clear();
+    return _mapper = PdfTextMapper(
+      chapters: chapters,
+      // The whole chapter, past the bookmark too: only to line pages up.
+      chapterText: (i) => ref.read(
+        chapterSliceProvider((
+          bookId: widget.bookId,
+          chapterIndex: i,
+          readAhead: true,
+        )).future,
+      ),
+    );
+  }
+
+  /// Lines up the page on screen and its neighbours, to draw their
+  /// highlights.
+  void _mapPagesNear(int? page) {
+    final mapper = _mapper;
+    if (page == null || mapper == null || !_controller.isReady) return;
+    for (final n in [page, page + 1, page - 1]) {
+      if (n < 1 || n > _controller.pageCount || _mappedPages.containsKey(n)) {
+        continue;
+      }
+      mapper.page(_controller.pages[n - 1]).then((mapped) {
+        if (!mounted || !identical(mapper, _mapper)) return;
+        _mappedPages[n] = mapped;
+        _refreshMarks();
+      }, onError: (Object _) {});
+    }
+  }
+
+  void _refreshMarks() {
+    final annotations =
+        ref.read(annotationsProvider(widget.bookId)).valueOrNull ??
+        const <Annotation>[];
+    _marks
+      ..clear()
+      ..addAll({
+        for (final e in _mappedPages.entries) e.key: e.value.marks(annotations),
+      });
+    if (_controller.isReady) _controller.invalidate();
+  }
+
+  void _paintMarks(Canvas canvas, Rect pageRect, PdfPage page) {
+    if (_isLocked(page.pageNumber)) return;
+    final marks = _marks[page.pageNumber];
+    if (marks == null) return;
+    // Multiplied, so the print shows through as on a highlighter.
+    final paint = Paint()..blendMode = BlendMode.multiply;
+    for (final m in marks) {
+      paint.color = highlightSwatch(
+        m.annotation.color ?? HighlightColor.amber,
+        dark: false,
       );
+      for (final box in m.boxes) {
+        canvas.drawRect(
+          box.toRectInDocument(page: page, pageRect: pageRect).inflate(1),
+          paint,
+        );
+      }
+    }
+  }
 
-  int _pageOnScreen() => PagedPdfLayout.pageAt(
-    _controller.layout,
-    _controller.viewSize,
-    _controller.value,
-  );
+  /// The highlight at [position] (document coordinates), if any.
+  PdfPageMark? _markAt(Offset position) {
+    for (final MapEntry(key: n, value: marks) in _marks.entries) {
+      if (_isLocked(n) || n > _controller.pageCount) continue;
+      final pageRect = _controller.layout.pageLayouts[n - 1];
+      if (!pageRect.contains(position)) continue;
+      final page = _controller.pages[n - 1];
+      for (final m in marks) {
+        for (final box in m.boxes) {
+          if (box
+              .toRectInDocument(page: page, pageRect: pageRect)
+              .inflate(2)
+              .contains(position)) {
+            return m;
+          }
+        }
+      }
+    }
+    return null;
+  }
 
-  /// Shows page [pageNumber] filling the view.
+  /// A tap on a highlight opens it, with its notes.
+  bool _onGeneralTap(
+    BuildContext context,
+    PdfViewerController controller,
+    PdfViewerGeneralTapHandlerDetails details,
+  ) {
+    if (details.type != PdfViewerGeneralTapType.tap ||
+        details.tapOn == PdfViewerPart.selectedText) {
+      return false;
+    }
+    final mark = _markAt(details.documentPosition);
+    if (mark == null) return false;
+    _showNotes(only: mark.annotation);
+    return true;
+  }
+
+  /// Adds Highlight to the selected text's menu. Nothing is offered for
+  /// text on covered pages.
+  void _customizeMenu(
+    PdfViewerContextMenuBuilderParams params,
+    List<ContextMenuButtonItem> items,
+  ) {
+    final selection = params.textSelectionDelegate;
+    if (!selection.hasSelectedText) return;
+    final pages = [params.a?.page.pageNumber, params.b?.page.pageNumber];
+    if (pages.nonNulls.any(_isLocked)) {
+      items.clear();
+      return;
+    }
+    items.insert(
+      0,
+      ContextMenuButtonItem(
+        label: 'Highlight',
+        onPressed: () {
+          params.dismissContextMenu();
+          _highlightSelection(selection);
+        },
+      ),
+    );
+  }
+
+  Future<void> _highlightSelection(PdfTextSelectionDelegate selection) async {
+    final mapper = _mapper;
+    if (mapper == null || !_controller.isReady) return;
+    final ranges = await selection.getSelectedTextRanges();
+    if (!mounted || ranges.isEmpty) return;
+    if (ranges.any((r) => _isLocked(r.pageNumber))) return;
+    final spot = await mapper.spotFor(ranges, (n) => _controller.pages[n - 1]);
+    if (!mounted) return;
+    if (spot == null) {
+      ScaffoldMessenger.of(context).showSnackBar(
+        const SnackBar(
+          content: Text(
+            'This passage isn’t in the book’s text, so it can’t be '
+            'highlighted.',
+          ),
+        ),
+      );
+      return;
+    }
+    final slice = await mapper.chapterText(spot.chapter.chapterIndex);
+    if (!mounted) return;
+    final printed = ranges.first.pageNumber - _pageOffset;
+    await selection.clearTextSelection();
+    if (!mounted) return;
+    await AnnotationComposerSheet.show(
+      context,
+      bookId: widget.bookId,
+      mode: VirtualHighlightMode(
+        text: slice.visibleText.substring(
+          spot.start - slice.startCharOffset,
+          spot.end - slice.startCharOffset,
+        ),
+        startCharOffset: spot.start,
+        endCharOffset: spot.end,
+        chapterIndex: spot.chapter.chapterIndex,
+        pageNumber: printed >= 1 ? printed : null,
+      ),
+    );
+  }
+
+  /// Highlights and notes on the page on screen (or just [only]), with a
+  /// way to add a note on the page.
+  Future<void> _showNotes({Annotation? only}) async {
+    final page = _page;
+    if (page == null) return;
+    final printed = page - _pageOffset;
+    final chapters = _mapper?.chapters ?? const <VirtualChapter>[];
+    final onPage = {
+      for (final ch in chaptersOnPdfPage(chapters, page))
+        ch.chapterIndex: pdfPageCharRange(ch, page),
+    };
+    final drawn = {for (final m in _marks[page] ?? const []) m.annotation.id};
+    await showAnnotationThreadsSheet(
+      context,
+      bookId: widget.bookId,
+      title: only != null ? 'Highlight' : 'Notes on this page',
+      emptyText:
+          'Select text and choose Highlight, or add a note on this page.',
+      include: (a) {
+        if (only != null) return a.id == only.id;
+        if (drawn.contains(a.id)) return true;
+        final range = onPage[a.chapterIndex];
+        final start = a.startCharOffset;
+        if (range != null && start != null) {
+          final end = a.endCharOffset ?? start + 1;
+          if (start < range.end && end > range.start) return true;
+        }
+        return printed >= 1 && a.pageNumber == printed;
+      },
+      footer: only != null
+          ? null
+          : Padding(
+              padding: const EdgeInsets.only(top: 8),
+              child: Align(
+                alignment: Alignment.centerLeft,
+                child: TextButton.icon(
+                  key: const Key('add_page_note'),
+                  icon: const Icon(Icons.note_add_outlined),
+                  label: const Text('Add a note on this page'),
+                  onPressed: () => AnnotationComposerSheet.show(
+                    context,
+                    bookId: widget.bookId,
+                    mode: NewNoteMode(
+                      pageNumber: printed >= 1 ? printed : null,
+                    ),
+                  ),
+                ),
+              ),
+            ),
+    );
+  }
+
+  /// Shows page [pageNumber]. pdfrx's paging keeps it filling the view.
   Future<void> _showPage(int pageNumber) async {
     if (!_controller.isReady) return;
-    await _controller.goTo(
-      PagedPdfLayout.matrixForPage(
-        _controller.layout,
-        _controller.viewSize,
-        pageNumber,
-      ),
+    await _controller.goToPage(
+      pageNumber: pageNumber,
       duration: const Duration(milliseconds: 250),
     );
   }
 
   void _turnPage(int by) {
     if (!_controller.isReady) return;
-    final count = _controller.layout.pageLayouts.length;
-    _showPage((_pageOnScreen() + by).clamp(1, count));
-  }
-
-  /// Fast flicks are turned into whole pages by [_physics]; a slow drag (or
-  /// a pinch back out to the whole page) settles on the nearest page.
-  void _onInteractionEnd(ScaleEndDetails details) {
-    final pinch = details.pointerCount > 1;
-    if (!pinch &&
-        details.velocity.pixelsPerSecond.distance > _physics.minFlingVelocity) {
-      return;
-    }
-    Future<void>.delayed(Duration(milliseconds: pinch ? 300 : 0), () {
-      if (mounted && _controller.isReady && _isFitted()) {
-        _showPage(_pageOnScreen());
-      }
-    });
-  }
-
-  /// Mouse wheel: turns pages while a page fills the view, pans when
-  /// zoomed in.
-  void _onPointerSignal(PointerSignalEvent event) {
-    if (event is! PointerScrollEvent || !_controller.isReady) return;
-    if (HardwareKeyboard.instance.isControlPressed ||
-        HardwareKeyboard.instance.isMetaPressed) {
-      return; // Zoom gestures stay with the viewer.
-    }
-    final d = event.scrollDelta;
-    if (_isFitted()) {
-      final amount = d.dy.abs() >= d.dx.abs() ? d.dy : d.dx;
-      final now = DateTime.now();
-      if (amount.abs() < 4 ||
-          now.difference(_lastWheelTurn) < const Duration(milliseconds: 350)) {
-        return;
-      }
-      _lastWheelTurn = now;
-      _turnPage(amount.sign.toInt());
-    } else {
-      final moved = _controller.value.clone()
-        ..translateByDouble(
-          -d.dx / _controller.currentZoom,
-          -d.dy / _controller.currentZoom,
-          0,
-          1,
-        );
-      _controller.value = _controller.calcMatrixForClampedToNearestBoundary(
-        moved,
-        viewSize: _controller.viewSize,
-      );
-    }
+    final count = _controller.pageCount;
+    _showPage(((_page ?? 1) + by).clamp(1, count));
   }
 
   /// Arrow, page and space keys turn pages while a page fills the view.
@@ -169,7 +333,8 @@ class _OriginalBookScreenState extends ConsumerState<_PdfBookScreen> {
     LogicalKeyboardKey key,
     bool isRealKeyPress,
   ) {
-    if (!_isFitted()) return null;
+    // Zoomed in, the keys pan around the page instead.
+    if (_controller.currentZoom > _controller.coverScale * 1.02) return null;
     if (key == LogicalKeyboardKey.arrowLeft ||
         key == LogicalKeyboardKey.arrowUp ||
         key == LogicalKeyboardKey.pageUp) {
@@ -184,23 +349,6 @@ class _OriginalBookScreenState extends ConsumerState<_PdfBookScreen> {
       return true;
     }
     return null;
-  }
-
-  /// The page whose middle is nearest the middle of the view.
-  int? _pageInView(
-    Rect visibleRect,
-    List<Rect> pageRects,
-    PdfViewerController controller,
-  ) {
-    if (pageRects.isEmpty) return null;
-    var best = 0;
-    for (var i = 1; i < pageRects.length; i++) {
-      if ((pageRects[i].center.dx - visibleRect.center.dx).abs() <
-          (pageRects[best].center.dx - visibleRect.center.dx).abs()) {
-        best = i;
-      }
-    }
-    return best + 1;
   }
 
   Future<void> _load(VirtualCopy copy) async {
@@ -294,6 +442,11 @@ class _OriginalBookScreenState extends ConsumerState<_PdfBookScreen> {
       });
     }
 
+    _limit = limit;
+    _pageOffset = offset;
+    if (overview != null) _mapperFor(overview.chapters);
+    ref.listen(annotationsProvider(widget.bookId), (_, _) => _refreshMarks());
+
     final page = _page;
     final printed = page == null ? null : page - offset;
     final theme = Theme.of(context);
@@ -336,6 +489,13 @@ class _OriginalBookScreenState extends ConsumerState<_PdfBookScreen> {
               tooltip: 'Text view',
               icon: const Icon(Icons.article_outlined),
               onPressed: () => _openTextView(overview.chapters),
+            ),
+          if (_bytes != null)
+            IconButton(
+              key: const Key('original_notes'),
+              tooltip: 'Notes on this page',
+              icon: const Icon(Icons.edit_note_rounded),
+              onPressed: page == null || _isLocked(page) ? null : _showNotes,
             ),
           if (_bytes != null)
             IconButton(
@@ -384,16 +544,7 @@ class _OriginalBookScreenState extends ConsumerState<_PdfBookScreen> {
           if (bytes == null) return BookDownloadProgress(progress: _progress);
           final bookmarkPdfPage = book?.currentBookmark == null ? null : limit;
           final start = widget.initialPdfPage ?? bookmarkPdfPage ?? 1;
-          return LayoutBuilder(
-            builder: (context, constraints) {
-              // Pages are laid out in slots of the view's shape.
-              _paged.viewSize = constraints.biggest;
-              return Listener(
-                onPointerSignal: _onPointerSignal,
-                child: _viewer(bytes, start, limit, theme),
-              );
-            },
-          );
+          return _viewer(bytes, start, limit, theme);
         },
       ),
     );
@@ -407,28 +558,34 @@ class _OriginalBookScreenState extends ConsumerState<_PdfBookScreen> {
         initialPageNumber: _readAhead || start <= limit ? start : limit,
         params: PdfViewerParams(
           backgroundColor: theme.colorScheme.surfaceContainerHighest,
-          margin: 0,
-          layoutPages: _paged.layoutPages,
-          sizeDelegateProvider: PagedSizeDelegateProvider(
-            currentPage: _currentPage,
+          // One page at a time, each fitting the view: flicks and wheel
+          // notches turn a page, and zoomed in, panning stops at its edge.
+          layoutStrategy: const SequentialPagesLayout(
+            scrollDirection: Axis.horizontal,
+            margin: 6,
+            spacing: 0,
+            fitMode: PdfFitMode.fit,
           ),
-          scrollPhysics: _physics,
-          pageAnchor: PdfPageAnchor.center,
-          pageAnchorEnd: PdfPageAnchor.center,
-          calculateCurrentPageNumber: _pageInView,
-          onInteractionEnd: _onInteractionEnd,
-          // Wheel scrolling is done by _onPointerSignal; 0 (not null,
-          // which turns the wheel into zoom) keeps pdfrx from moving.
-          scrollByMouseWheel: 0,
+          paging: const PdfPaging(),
           onKey: _onKey,
-          textSelectionParams: const PdfTextSelectionParams(),
+          textSelectionParams: const PdfTextSelectionParams(
+            // Highlight is in the menu, so show it once text is selected.
+            showContextMenuAutomatically: true,
+          ),
+          customizeContextMenuItems: _customizeMenu,
+          onGeneralTap: _onGeneralTap,
+          pagePaintCallbacks: _paintCallbacks,
           onViewerReady: (document, controller) {
             setState(() {
               _pageCount = document.pages.length;
               _page = controller.pageNumber;
             });
+            _mapPagesNear(controller.pageNumber);
           },
-          onPageChanged: (n) => setState(() => _page = n),
+          onPageChanged: (n) {
+            setState(() => _page = n);
+            _mapPagesNear(n);
+          },
           pageOverlaysBuilder: (context, pageRect, pdfPage) => [
             if (!_readAhead && pdfPage.pageNumber > limit)
               Positioned.fill(
