@@ -171,7 +171,9 @@ class _VirtualCopyScreenState extends ConsumerState<VirtualCopyScreen> {
                       onNudge: _nudge,
                     ),
                     if (overview.virtualCopy.format ==
-                        VirtualCopyFormat.pdf) ...[
+                            VirtualCopyFormat.pdf ||
+                        overview.virtualCopy.format ==
+                            VirtualCopyFormat.epub) ...[
                       const SizedBox(height: 14),
                       OutlinedButton.icon(
                         key: const Key('open_original_pages'),
@@ -179,9 +181,16 @@ class _VirtualCopyScreenState extends ConsumerState<VirtualCopyScreen> {
                           context,
                           '/books/${widget.bookId}/original',
                         ),
-                        icon: const Icon(Icons.picture_as_pdf_outlined),
+                        icon: Icon(
+                          overview.virtualCopy.format == VirtualCopyFormat.pdf
+                              ? Icons.picture_as_pdf_outlined
+                              : Icons.menu_book_outlined,
+                        ),
                         label: const Text('Read the original pages'),
                       ),
+                    ],
+                    if (overview.virtualCopy.format ==
+                        VirtualCopyFormat.pdf) ...[
                       const SizedBox(height: 14),
                       _PdfCalibrationCard(
                         currentOffset: overview.virtualCopy.pdfPageOffset,

@@ -16,6 +16,7 @@ class RawChapterDraft {
     this.styleMarks = const [],
     this.styleWords = const [],
     this.pageWords = const [],
+    this.sourcePath,
   });
 
   final String title;
@@ -40,6 +41,9 @@ class RawChapterDraft {
   /// The words of each PDF page from [startPdfPage] to [endPdfPage], to
   /// find where each page starts in the cleaned text (PDF).
   final List<List<String>> pageWords;
+
+  /// The file in the book the text comes from (EPUB).
+  final String? sourcePath;
 }
 
 class ParsedChapterRecord {
@@ -56,6 +60,7 @@ class ParsedChapterRecord {
     this.images = const [],
     this.styles = const [],
     this.pdfPageStarts = const [],
+    this.sourcePath,
   });
 
   final int chapterIndex;
@@ -79,6 +84,10 @@ class ParsedChapterRecord {
   /// Where each PDF page from [startPdfPage] on starts in [extractedText];
   /// empty when unknown (not a PDF).
   final List<int> pdfPageStarts;
+
+  /// The file in the book [extractedText] comes from (EPUB); null for
+  /// other formats.
+  final String? sourcePath;
 }
 
 class ParsedVirtualBook {
@@ -137,6 +146,7 @@ class ParsedVirtualBook {
             ...alignStyledWords(cleaned, draft.styleWords),
           ]),
           pdfPageStarts: locatePageStarts(cleaned, draft.pageWords),
+          sourcePath: draft.sourcePath,
         ),
       );
 

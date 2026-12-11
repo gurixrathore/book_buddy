@@ -194,28 +194,62 @@ class _ChapterReaderScreenState extends ConsumerState<ChapterReaderScreen> {
     return page >= start && page <= end ? page : start;
   }
 
-  /// Switches to the original pages: at the page being read once the
-  /// reader has scrolled, else at [fallbackPage].
+  /// Where an EPUB's "Original pages" button opens: the bookmark when it's
+  /// in this chapter, else the chapter's start (book-wide characters). Null
+  /// unless the book is an EPUB that knows the chapter's file.
+  int? _originalCharFor(VirtualCopyOverview? overview) {
+    if (overview?.virtualCopy.format != VirtualCopyFormat.epub) return null;
+    final chapter = overview!.chapters
+        .where((c) => c.chapterIndex == widget.chapterIndex)
+        .firstOrNull;
+    if (chapter == null || chapter.sourcePath == null) return null;
+    final bookmark = overview.currentAlignment?.resolvedCharOffset;
+    return bookmark != null &&
+            bookmark >= chapter.startCharOffset &&
+            bookmark < chapter.endCharOffset
+        ? bookmark
+        : chapter.startCharOffset;
+  }
+
+  /// The spot being read, to open the original pages at: where switching
+  /// here landed if the reader hasn't scrolled since, else the top of the
+  /// screen once scrolled. Null at the chapter's top when not opened at a
+  /// spot.
+  int? _spotForSwitch(ChapterContentSlice? slice) {
+    final landed = _landed;
+    if (landed != null &&
+        _scroll.hasClients &&
+        (_scroll.offset - landed.scroll).abs() < 2) {
+      return landed.char;
+    }
+    final scrolled = _scroll.hasClients && _scroll.offset > 1;
+    // Opened at a spot it couldn't show (text past the bookmark): still
+    // the spot to go back to.
+    if (!scrolled && landed == null) return widget.initialCharOffset;
+    return slice == null || !scrolled ? null : _charAtTop(slice);
+  }
+
+  /// Switches to the original pages: at the spot being read, else at
+  /// [fallbackPage] (PDF) or [fallbackChar] (EPUB).
   void _openOriginal(
     VirtualCopyOverview overview,
-    ChapterContentSlice? slice,
-    int fallbackPage,
-  ) {
-    var page = fallbackPage;
+    ChapterContentSlice? slice, {
+    int? fallbackPage,
+    int? fallbackChar,
+  }) {
+    final at = _spotForSwitch(slice);
+    if (fallbackChar != null) {
+      replaceBookPage(
+        context,
+        '/books/${widget.bookId}/original?at=${at ?? fallbackChar}',
+      );
+      return;
+    }
+    var page = fallbackPage ?? 1;
     final chapter = overview.chapters
         .where((c) => c.chapterIndex == widget.chapterIndex)
         .firstOrNull;
-    final landed = _landed;
-    final at =
-        landed != null &&
-            _scroll.hasClients &&
-            (_scroll.offset - landed.scroll).abs() < 2
-        ? landed.char
-        : slice == null
-        ? null
-        : _charAtTop(slice);
-    final scrolled = _scroll.hasClients && _scroll.offset > 1;
-    if (chapter != null && at != null && (scrolled || landed != null)) {
+    if (chapter != null && at != null) {
       page = pdfPageForChar(chapter, at) ?? page;
     }
     replaceBookPage(context, '/books/${widget.bookId}/original?page=$page');
@@ -695,6 +729,7 @@ class _ChapterReaderScreenState extends ConsumerState<ChapterReaderScreen> {
     final overview = ref.watch(virtualCopyProvider(widget.bookId)).valueOrNull;
     final chapterCount = overview?.chapters.length;
     final pdfPage = _originalPageFor(overview);
+    final epubChar = _originalCharFor(overview);
     final theme = Theme.of(context);
     final scheme = theme.colorScheme;
     final annotations =
@@ -726,12 +761,21 @@ class _ChapterReaderScreenState extends ConsumerState<ChapterReaderScreen> {
                 : null,
             icon: const Icon(Icons.toc_rounded),
           ),
-          if (pdfPage != null)
+          if (pdfPage != null || epubChar != null)
             IconButton(
               key: const Key('open_original_pages'),
               tooltip: 'Original pages',
-              onPressed: () => _openOriginal(overview!, loadedSlice, pdfPage),
-              icon: const Icon(Icons.picture_as_pdf_outlined),
+              onPressed: () => _openOriginal(
+                overview!,
+                loadedSlice,
+                fallbackPage: pdfPage,
+                fallbackChar: epubChar,
+              ),
+              icon: Icon(
+                pdfPage != null
+                    ? Icons.picture_as_pdf_outlined
+                    : Icons.menu_book_outlined,
+              ),
             ),
           if (loadedSlice != null)
             IconButton(

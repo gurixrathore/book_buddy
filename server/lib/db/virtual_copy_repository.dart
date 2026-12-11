@@ -103,7 +103,8 @@ class VirtualCopyRepository {
               headings,
               images,
               styles,
-              pdf_page_starts
+              pdf_page_starts,
+              source_path
             ) VALUES (
               @userId::uuid,
               @copyId::uuid,
@@ -118,7 +119,8 @@ class VirtualCopyRepository {
               @headings::jsonb,
               @images::jsonb,
               @styles::jsonb,
-              @pdfPageStarts::jsonb
+              @pdfPageStarts::jsonb,
+              @sourcePath
             )
           '''),
           parameters: {
@@ -136,6 +138,7 @@ class VirtualCopyRepository {
             'images': jsonEncode([for (final i in ch.images) i.toJson()]),
             'styles': jsonEncode([for (final r in ch.styles) r.toJson()]),
             'pdfPageStarts': jsonEncode(ch.pdfPageStarts),
+            'sourcePath': ch.sourcePath,
           },
         );
       }
@@ -191,7 +194,8 @@ class VirtualCopyRepository {
             word_count,
             start_pdf_page,
             end_pdf_page,
-            pdf_page_starts
+            pdf_page_starts,
+            source_path
             -- cached_full_summary deliberately omitted: it may describe a
             -- chapter past the bookmark (if the bookmark moved back).
           FROM virtual_chapters
@@ -637,6 +641,10 @@ class VirtualCopyRepository {
         m['pdf_page_starts'],
         m['start_char_offset'] as int,
       ),
+      sourcePath: switch (m['source_path']) {
+        final String path when path.isNotEmpty => path,
+        _ => null,
+      },
     );
   }
 

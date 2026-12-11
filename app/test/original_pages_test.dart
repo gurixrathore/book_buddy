@@ -1,6 +1,7 @@
 import 'package:book_buddy_app/app/app.dart';
 import 'package:book_buddy_app/core/api_client.dart';
 import 'package:book_buddy_app/features/virtual_copy/chapter_reader_screen.dart';
+import 'package:book_buddy_app/features/virtual_copy/epub_book_screen.dart';
 import 'package:book_buddy_app/features/virtual_copy/original_book_screen.dart';
 import 'package:book_buddy_app/features/virtual_copy/pdf_chapter_mapping.dart';
 import 'package:book_buddy_shared/book_buddy_shared.dart';
@@ -90,6 +91,9 @@ void main() {
             startPdfPage: [23, 47, 89][i % 3],
             endPdfPage: [46, 88, 120][i % 3],
             pdfPageStarts: i == 0 ? pageStarts : const [],
+            sourcePath: format == VirtualCopyFormat.epub
+                ? 'OEBPS/Text/chapter-$i.html'
+                : null,
           ),
       ],
       currentAlignment: base.currentAlignment,
@@ -154,10 +158,8 @@ void main() {
     );
   });
 
-  testWidgets('books that are not PDFs have no original pages yet', (
-    tester,
-  ) async {
-    await openChapter(tester, format: VirtualCopyFormat.epub);
+  testWidgets('plain-text books have no original pages', (tester) async {
+    await openChapter(tester, format: VirtualCopyFormat.txt);
     go(tester, '/books/$bookId/chapters/0');
     await tester.pumpAndSettle();
     expect(find.byKey(const Key('open_original_pages')), findsNothing);
@@ -165,9 +167,62 @@ void main() {
     go(tester, '/books/$bookId/original');
     await tester.pumpAndSettle();
     expect(
-      find.text('Original pages are available for PDF books for now.'),
+      find.text('Original pages are available for PDF and EPUB books.'),
       findsOneWidget,
     );
+  });
+
+  testWidgets('an EPUB chapter opens its original pages at the chapter', (
+    tester,
+  ) async {
+    final api = await openChapter(tester, format: VirtualCopyFormat.epub);
+    final chapter = api.overviewOverrides[bookId]!.chapters[1];
+    go(tester, '/books/$bookId/chapters/1');
+    await tester.pumpAndSettle();
+
+    await tester.tap(find.byKey(const Key('open_original_pages')));
+    await tester.pumpAndSettle();
+    expect(find.byType(ChapterReaderScreen), findsNothing);
+    expect(find.byType(EpubBookScreen), findsOneWidget);
+    expect(
+      tester
+          .widget<OriginalBookScreen>(find.byType(OriginalBookScreen))
+          .initialCharOffset,
+      chapter.startCharOffset,
+    );
+  });
+
+  testWidgets('an EPUB switches back and forth at the same spot', (
+    tester,
+  ) async {
+    final api = await openChapter(tester, format: VirtualCopyFormat.epub);
+    final chapter = api.overviewOverrides[bookId]!.chapters[1];
+    final spot = chapter.startCharOffset + 5;
+    go(tester, '/books/$bookId/original?at=$spot');
+    await tester.pumpAndSettle();
+    // Contents first, then the switch, as in the chapter text's bar.
+    double x(String key) => tester.getCenter(find.byKey(Key(key))).dx;
+    expect(x('original_chapters'), lessThan(x('open_text_view')));
+
+    for (var round = 0; round < 3; round++) {
+      await tester.tap(find.byKey(const Key('open_text_view')));
+      await tester.pumpAndSettle();
+      final reader = tester.widget<ChapterReaderScreen>(
+        find.byType(ChapterReaderScreen),
+      );
+      expect(reader.chapterIndex, 1);
+      expect(reader.initialCharOffset, spot);
+
+      await tester.tap(find.byKey(const Key('open_original_pages')));
+      await tester.pumpAndSettle();
+      expect(
+        tester
+            .widget<OriginalBookScreen>(find.byType(OriginalBookScreen))
+            .initialCharOffset,
+        spot,
+        reason: 'round ${round + 1}',
+      );
+    }
   });
 
   test('pages and chapter text map to each other', () {
