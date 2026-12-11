@@ -5,6 +5,7 @@ export 'src/models/annotation.dart';
 export 'src/models/book.dart';
 export 'src/models/bookmark.dart';
 export 'src/models/discovery.dart';
+export 'src/models/idea_search.dart';
 export 'src/models/user.dart';
 export 'src/models/virtual_copy.dart';
 export 'src/utils/isbn_utils.dart';

@@ -157,6 +157,18 @@ abstract interface class BookBuddyApiClient {
     String questionId,
     int selectedOptionIndex,
   );
+
+  // Search the shelf by idea
+  /// Books whose text, description or the reader's notes match a described
+  /// idea. Passages past the reader's bookmarks are left out (only counted)
+  /// unless [includeUnread].
+  Future<IdeaSearchResponse> searchIdeas(
+    String query, {
+    bool includeUnread = false,
+  });
+
+  /// How far the shelf's idea index has got; starts indexing anything new.
+  Future<IdeaIndexStatus> getIdeaIndexStatus();
 }
 
 /// Result of "Add to Bookshelf" on a cited external book.
@@ -289,6 +301,15 @@ final bookshelfListProvider =
       .watch(apiClientProvider)
       .listBooks(filter: query.filter, searchQuery: query.searchQuery);
 });
+
+typedef IdeaSearchKey = ({String query, bool includeUnread});
+
+final ideaSearchProvider =
+    FutureProvider.family<IdeaSearchResponse, IdeaSearchKey>((ref, key) {
+      return ref
+          .watch(apiClientProvider)
+          .searchIdeas(key.query, includeUnread: key.includeUnread);
+    });
 
 final bookDetailProvider = FutureProvider.family<Book, String>((ref, bookId) {
   return ref.watch(apiClientProvider).getBook(bookId);
@@ -826,6 +847,33 @@ class DioBookBuddyApiClient implements BookBuddyApiClient {
       options: Options(receiveTimeout: const Duration(minutes: 3)),
     );
     return TriviaSession.fromJson(res.data!['session'] as Map<String, dynamic>);
+  }
+
+  @override
+  Future<IdeaSearchResponse> searchIdeas(
+    String query, {
+    bool includeUnread = false,
+  }) async {
+    final res = await _dio.get<Map<String, dynamic>>(
+      '/api/search/ideas',
+      queryParameters: {
+        'q': query.trim(),
+        if (includeUnread) 'includeUnread': 'true',
+      },
+    );
+    return IdeaSearchResponse.fromJson(
+      res.data!['search'] as Map<String, dynamic>,
+    );
+  }
+
+  @override
+  Future<IdeaIndexStatus> getIdeaIndexStatus() async {
+    final res = await _dio.get<Map<String, dynamic>>(
+      '/api/search/ideas/status',
+    );
+    return IdeaIndexStatus.fromJson(
+      res.data!['status'] as Map<String, dynamic>,
+    );
   }
 
   @override

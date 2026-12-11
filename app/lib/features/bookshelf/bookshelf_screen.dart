@@ -11,6 +11,7 @@ import '../../core/widgets/error_state.dart';
 import '../../app/book_pages.dart';
 import '../reading_hub/reading_hub_screen.dart';
 import 'widgets/book_cover_artwork.dart';
+import 'widgets/idea_search_results.dart';
 import 'widgets/shelf_banners.dart';
 
 enum ShelfSortOrder {
@@ -106,6 +107,7 @@ class _BookshelfScreenState extends ConsumerState<BookshelfScreen> {
   Widget build(BuildContext context) {
     final selectedFilter = ref.watch(selectedShelfFilterProvider);
     final searchQuery = ref.watch(shelfSearchQueryProvider);
+    final ideaMode = ref.watch(shelfIdeaModeProvider);
     final sortOrder = ref.watch(shelfSortOrderProvider);
     final query = BookshelfQuery(
       filter: selectedFilter,
@@ -241,72 +243,115 @@ class _BookshelfScreenState extends ConsumerState<BookshelfScreen> {
               key: const Key('shelf_search_field'),
               controller: _searchController,
               focusNode: _searchFocus,
-              onChanged: (value) =>
-                  ref.read(shelfSearchQueryProvider.notifier).state = value,
+              onChanged: (value) {
+                // Ideas are searched on submit: each search asks the AI.
+                if (ideaMode) return;
+                ref.read(shelfSearchQueryProvider.notifier).state = value;
+              },
+              textInputAction: ideaMode ? TextInputAction.search : null,
+              onSubmitted: (value) {
+                if (ideaMode) _searchIdea(value);
+              },
               decoration: InputDecoration(
                 isDense: true,
-                hintText: besideBook
+                hintText: ideaMode
+                    ? (besideBook
+                          ? 'Describe an idea'
+                          : 'Describe an idea you remember reading…')
+                    : besideBook
                     ? withShortcut('Filter your shelf', 'F')
                     : withShortcut(
                         'Filter your shelf by title, author, or ISBN...',
                         'F',
                       ),
-                prefixIcon: const Icon(Icons.search_rounded),
-                suffixIcon: searchQuery.isNotEmpty
-                    ? IconButton(
+                prefixIcon: Icon(
+                  ideaMode
+                      ? Icons.lightbulb_outline_rounded
+                      : Icons.search_rounded,
+                ),
+                suffixIcon: Row(
+                  mainAxisSize: MainAxisSize.min,
+                  children: [
+                    if (searchQuery.isNotEmpty ||
+                        (ideaMode && _searchController.text.isNotEmpty))
+                      IconButton(
                         icon: const Icon(Icons.clear_rounded),
                         onPressed: () {
                           _searchController.clear();
                           ref.read(shelfSearchQueryProvider.notifier).state =
                               '';
+                          ref.read(shelfIdeaQueryProvider.notifier).state = '';
                         },
-                      )
-                    : null,
+                      ),
+                    IconButton(
+                      key: const Key('idea_mode_toggle'),
+                      tooltip: ideaMode
+                          ? 'Filter by title, author or ISBN'
+                          : 'Search by idea',
+                      isSelected: ideaMode,
+                      icon: const Icon(Icons.lightbulb_outline_rounded),
+                      selectedIcon: const Icon(Icons.lightbulb_rounded),
+                      onPressed: () => _setIdeaMode(!ideaMode),
+                    ),
+                  ],
+                ),
                 border: OutlineInputBorder(
                   borderRadius: BorderRadius.circular(14),
                 ),
               ),
             ),
           ),
-          SingleChildScrollView(
-            scrollDirection: Axis.horizontal,
-            padding: const EdgeInsets.symmetric(horizontal: 16, vertical: 8),
-            child: Row(
-              children: [
-                _FilterChipItem(
-                  label: 'All Books',
-                  selected: selectedFilter == ShelfFilter.all,
-                  onSelected: () =>
-                      ref.read(selectedShelfFilterProvider.notifier).state =
-                          ShelfFilter.all,
-                ),
-                const SizedBox(width: 8),
-                _FilterChipItem(
-                  label: 'Reading',
-                  selected: selectedFilter == ShelfFilter.reading,
-                  onSelected: () =>
-                      ref.read(selectedShelfFilterProvider.notifier).state =
-                          ShelfFilter.reading,
-                ),
-                const SizedBox(width: 8),
-                _FilterChipItem(
-                  label: 'On Shelf',
-                  selected: selectedFilter == ShelfFilter.onShelf,
-                  onSelected: () =>
-                      ref.read(selectedShelfFilterProvider.notifier).state =
-                          ShelfFilter.onShelf,
-                ),
-                const SizedBox(width: 8),
-                _FilterChipItem(
-                  label: 'Finished',
-                  selected: selectedFilter == ShelfFilter.finished,
-                  onSelected: () =>
-                      ref.read(selectedShelfFilterProvider.notifier).state =
-                          ShelfFilter.finished,
-                ),
-              ],
+          if (!ideaMode)
+            SingleChildScrollView(
+              scrollDirection: Axis.horizontal,
+              padding: const EdgeInsets.symmetric(horizontal: 16, vertical: 8),
+              child: Row(
+                children: [
+                  _FilterChipItem(
+                    label: 'All Books',
+                    selected: selectedFilter == ShelfFilter.all,
+                    onSelected: () =>
+                        ref.read(selectedShelfFilterProvider.notifier).state =
+                            ShelfFilter.all,
+                  ),
+                  const SizedBox(width: 8),
+                  _FilterChipItem(
+                    label: 'Reading',
+                    selected: selectedFilter == ShelfFilter.reading,
+                    onSelected: () =>
+                        ref.read(selectedShelfFilterProvider.notifier).state =
+                            ShelfFilter.reading,
+                  ),
+                  const SizedBox(width: 8),
+                  _FilterChipItem(
+                    label: 'On Shelf',
+                    selected: selectedFilter == ShelfFilter.onShelf,
+                    onSelected: () =>
+                        ref.read(selectedShelfFilterProvider.notifier).state =
+                            ShelfFilter.onShelf,
+                  ),
+                  const SizedBox(width: 8),
+                  _FilterChipItem(
+                    label: 'Finished',
+                    selected: selectedFilter == ShelfFilter.finished,
+                    onSelected: () =>
+                        ref.read(selectedShelfFilterProvider.notifier).state =
+                            ShelfFilter.finished,
+                  ),
+                ],
+              ),
             ),
-          ),
+          if (ideaMode)
+            Expanded(
+              child: IdeaSearchResults(
+                onOpenBook: openBook,
+                onTryExample: (idea) {
+                  _searchController.text = idea;
+                  _searchIdea(idea);
+                },
+              ),
+            )
+          else
           Expanded(
             child: booksAsync.when(
               loading: () => const _ShelfSkeleton(),
@@ -495,6 +540,22 @@ class _BookshelfScreenState extends ConsumerState<BookshelfScreen> {
       split: true,
       bookId: selectedId,
     );
+  }
+
+  /// Searches the shelf for the idea typed in the search field.
+  void _searchIdea(String idea) {
+    ref.read(shelfIdeaIncludeUnreadProvider.notifier).state = false;
+    ref.read(shelfIdeaQueryProvider.notifier).state = idea.trim();
+  }
+
+  /// Switches the search field between filtering the shelf by title,
+  /// author or ISBN and searching it by idea. Starts each afresh.
+  void _setIdeaMode(bool on) {
+    _searchController.clear();
+    ref.read(shelfSearchQueryProvider.notifier).state = '';
+    ref.read(shelfIdeaQueryProvider.notifier).state = '';
+    ref.read(shelfIdeaModeProvider.notifier).state = on;
+    _searchFocus.requestFocus();
   }
 
   /// Steps back from the open book: out of the page open inside it, else
