@@ -1,3 +1,4 @@
+import 'dart:async';
 import 'dart:convert';
 import 'dart:io';
 
@@ -855,20 +856,22 @@ class ApiRouter {
     return _jsonOk({'search': result.toJson()});
   }
 
-  /// How far the shelf's idea index has got; starts indexing anything new.
+  /// How far the shelf's idea index has got; starts indexing anything new
+  /// for a reader who has searched by idea.
   Future<Response> _handleIdeaIndexStatus(Request request) async {
     final tenant = TenantContext.of(request);
     await ideaIndex.refresh(tenant);
     var status = await ideaIndex.status(tenant);
-    if (!status.complete && ai.canEmbed && !status.indexing) {
-      ideaIndex.schedule(tenant);
+    if (!status.complete && !status.indexing) {
+      await ideaIndex.scheduleIfOptedIn(tenant);
       status = await ideaIndex.status(tenant);
     }
     return _jsonOk({'status': status.toJson()});
   }
 
   /// After a successful change to books, virtual copies or notes, brings
-  /// the reader's idea index up to date in the background.
+  /// the reader's idea index up to date in the background, if they have
+  /// searched by idea.
   Middleware _reindexAfterChanges() {
     return (Handler inner) {
       return (Request request) async {
@@ -877,7 +880,12 @@ class ApiRouter {
             response.statusCode < 300 &&
             (request.url.path.startsWith('api/books') ||
                 request.url.path.startsWith('api/annotations'))) {
-          ideaIndex.schedule(TenantContext.of(request));
+          final tenant = TenantContext.of(request);
+          unawaited(
+            ideaIndex.scheduleIfOptedIn(tenant).catchError((Object e) {
+              stderr.writeln('Idea index check for ${tenant.userId}: $e');
+            }),
+          );
         }
         return response;
       };
