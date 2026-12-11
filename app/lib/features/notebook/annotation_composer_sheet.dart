@@ -29,11 +29,15 @@ class VirtualHighlightMode extends ComposerMode {
     required this.startCharOffset,
     required this.endCharOffset,
     required this.chapterIndex,
+    this.pageNumber,
   });
   final String text;
   final int startCharOffset;
   final int endCharOffset;
   final int chapterIndex;
+
+  /// The book's printed page, when selected on the original pages.
+  final int? pageNumber;
 }
 
 /// A layered follow-up on an existing highlight or note.
@@ -202,6 +206,7 @@ class _AnnotationComposerSheetState
           :final startCharOffset,
           :final endCharOffset,
           :final chapterIndex,
+          :final pageNumber,
         ):
           result = await api.createAnnotation(
             widget.bookId,
@@ -211,6 +216,7 @@ class _AnnotationComposerSheetState
               startCharOffset: startCharOffset,
               endCharOffset: endCharOffset,
               chapterIndex: chapterIndex,
+              pageNumber: pageNumber,
               color: _color,
               noteText: note,
               tags: _parsedTags,

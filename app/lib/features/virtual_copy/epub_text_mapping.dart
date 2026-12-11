@@ -1,5 +1,6 @@
-// Moving between a chapter's stored text and the same chapter as the EPUB
-// renders it.
+// Moving between a chapter's stored text and the same text as the book
+// shows it: an EPUB page as epub.js renders it, or a PDF page as PDFium
+// reads it.
 //
 // Both are reduced to their letters and digits, lowercased (the "key"):
 // spacing, line breaks and markup differ between the two, the words mostly
@@ -10,13 +11,25 @@
 
 final _keyChar = RegExp(r'[\p{L}\p{N}]', unicode: true);
 
+/// Typographic ligatures, which PDFs often keep as one character.
+const _ligatures = {
+  'ﬀ': 'ff',
+  'ﬁ': 'fi',
+  'ﬂ': 'fl',
+  'ﬃ': 'ffi',
+  'ﬄ': 'ffl',
+  'ﬅ': 'st',
+  'ﬆ': 'st',
+};
+
 /// The letters and digits of a text, lowercased, and where each came from.
 class TextKey {
   factory TextKey(String text) {
     final key = StringBuffer();
     final charAt = <int>[];
     for (final m in _keyChar.allMatches(text)) {
-      final lower = m.group(0)!.toLowerCase();
+      final char = m.group(0)!;
+      final lower = _ligatures[char] ?? char.toLowerCase();
       key.write(lower);
       for (var i = 0; i < lower.length; i++) {
         charAt.add(m.start);
@@ -57,12 +70,25 @@ class TextKey {
 /// How many letters and digits in a row must agree to line up again, and
 /// how far ahead to look for them: a long run anywhere near, or a short one
 /// just ahead (list numbers between words).
-const _resyncs = [(run: 10, window: 3000), (run: 4, window: 40)];
+const _long = (run: 10, window: 3000);
+const _short = (run: 4, window: 40);
+
+/// When both sides have something the other doesn't (a running head on the
+/// page, the end of the previous page in the stored text), how far into
+/// either to look for text they share again.
+const _bothWindow = 300;
+
+/// How far to check that a place found skipping both sides keeps agreeing.
+const _bothCheck = 40;
 
 /// A chapter's stored text lined up with its rendered key.
 class ChapterAlignment {
-  ChapterAlignment(this.stored, this.rendered)
-    : _storedAt = _align(rendered, stored.key);
+  factory ChapterAlignment(TextKey stored, String rendered) {
+    final (storedAt, matched) = _align(rendered, stored.key);
+    return ChapterAlignment._(stored, rendered, storedAt, matched);
+  }
+
+  ChapterAlignment._(this.stored, this.rendered, this._storedAt, this._matched);
 
   final TextKey stored;
   final String rendered;
@@ -70,6 +96,10 @@ class ChapterAlignment {
   /// For each index of [rendered] (and its end), the index in the stored key
   /// of the same character, or of the next one both have.
   final List<int> _storedAt;
+
+  /// For each index of [rendered], whether it was paired with the same
+  /// character of the stored text.
+  final List<bool> _matched;
 
   /// The offset in the stored text of rendered index [index].
   int charForRendered(int index) =>
@@ -93,37 +123,54 @@ class ChapterAlignment {
     return lo;
   }
 
-  static List<int> _align(String a, String b) {
+  /// Whether rendered index [i] is the same character in the stored text.
+  bool matchesAt(int i) => i >= 0 && i < rendered.length && _matched[i];
+
+  /// How many letters and digits of rendered indexes [from]..[to] are
+  /// the same character in the stored text.
+  int matchesIn(int from, int to) {
+    var n = 0;
+    for (var i = from < 0 ? 0 : from; i < to && i < rendered.length; i++) {
+      if (matchesAt(i)) n++;
+    }
+    return n;
+  }
+
+  /// [a] lined up with [b]: for each index of [a] (and its end) the index
+  /// in [b] of the same character, or of the next one both have, and
+  /// whether the two were paired.
+  static (List<int>, List<bool>) alignKeys(String a, String b) => _align(a, b);
+
+  static (List<int>, List<bool>) _align(String a, String b) {
+    final aLong = KeyRuns(a, _long.run);
+    final bLong = KeyRuns(b, _long.run);
+    final aShort = KeyRuns(a, _short.run);
+    final bShort = KeyRuns(b, _short.run);
     final at = List.filled(a.length + 1, b.length);
+    final matched = List.filled(a.length, false);
     var i = 0;
     var j = 0;
     while (i < a.length && j < b.length) {
       if (a.codeUnitAt(i) == b.codeUnitAt(j)) {
+        matched[i] = true;
         at[i++] = j++;
         continue;
       }
       // Something only one side has: find where a run lines up again,
       // taking whichever side skips less.
-      var synced = false;
-      for (final r in _resyncs) {
-        final inB = _indexWithin(b, _run(a, i, r.run), j, j + r.window);
-        final inA = _indexWithin(a, _run(b, j, r.run), i, i + r.window);
-        if (inB >= 0 && (inA < 0 || inB - j <= inA - i)) {
-          j = inB; // b has extra text
-        } else if (inA >= 0) {
-          while (i < inA) {
-            at[i++] = j; // a has extra text
-          }
-        } else {
-          continue;
-        }
-        synced = true;
-        break;
+      var to =
+          _resync(a, b, i, j, aLong, bLong, _long.window, 0) ??
+          _resync(a, b, i, j, aShort, bShort, _short.window, 0) ??
+          _resync(a, b, i, j, aLong, bLong, _long.window, _bothWindow);
+      // One character differs if the next few agree; otherwise only the
+      // rendered side has it.
+      to ??= _run(a, i + 1, _short.run) == _run(b, j + 1, _short.run)
+          ? (i: i + 1, j: j + 1)
+          : (i: i + 1, j: j);
+      while (i < to.i) {
+        at[i++] = j;
       }
-      if (!synced) {
-        at[i++] = j; // differs here only; move on
-        j++;
-      }
+      j = to.j;
     }
     while (i < a.length) {
       at[i++] = j;
@@ -133,17 +180,99 @@ class ChapterAlignment {
     for (var k = 1; k < at.length; k++) {
       if (at[k] < at[k - 1]) at[k] = at[k - 1];
     }
-    return at;
+    return (at, matched);
+  }
+
+  /// Where [a] (from [i]) and [b] (from [j]) line up again on a run of
+  /// [aRuns]/[bRuns]'s length within [window], skipping up to [both]
+  /// characters of the other side too, or null.
+  ///
+  /// Skipping one side only, the nearest place wins. Skipping both, the
+  /// place where they then agree longest wins: a running head can share a
+  /// few words with the page's first line.
+  static ({int i, int j})? _resync(
+    String a,
+    String b,
+    int i,
+    int j,
+    KeyRuns aRuns,
+    KeyRuns bRuns,
+    int window,
+    int both,
+  ) {
+    ({int i, int j})? best;
+    var bestAgree = -1;
+    var bestCost = 1 << 30;
+    void consider(int k, int l) {
+      final agree = both == 0 ? 0 : _agreeing(a, b, k, l, _bothCheck);
+      final cost = (k - i) + (l - j);
+      if (agree > bestAgree || (agree == bestAgree && cost < bestCost)) {
+        best = (i: k, j: l);
+        bestAgree = agree;
+        bestCost = cost;
+      }
+    }
+
+    for (var k = i; k <= i + both; k++) {
+      if (both == 0 && k - i >= bestCost) break;
+      final l = bRuns.find(a, k, j, j + window);
+      if (l >= 0) consider(k, l);
+    }
+    for (var l = j; l <= j + both; l++) {
+      if (both == 0 && l - j >= bestCost) break;
+      final k = aRuns.find(b, l, i, i + window);
+      if (k >= 0) consider(k, l);
+    }
+    return best;
+  }
+
+  /// How many characters [a] from [i] and [b] from [j] agree on, up to
+  /// [limit].
+  static int _agreeing(String a, String b, int i, int j, int limit) {
+    var n = 0;
+    while (n < limit &&
+        i + n < a.length &&
+        j + n < b.length &&
+        a.codeUnitAt(i + n) == b.codeUnitAt(j + n)) {
+      n++;
+    }
+    return n;
   }
 
   static String _run(String s, int from, int length) =>
       s.substring(from, (from + length).clamp(0, s.length));
+}
 
-  static int _indexWithin(String s, String probe, int from, int to) {
-    if (probe.isEmpty) return -1;
-    final end = (to + probe.length).clamp(0, s.length);
-    if (from >= end) return -1;
-    final found = s.substring(from, end).indexOf(probe);
-    return found < 0 ? -1 : from + found;
+/// Where each run of [length] characters of a text starts.
+class KeyRuns {
+  KeyRuns(String text, this.length) {
+    for (var p = 0; p + length <= text.length; p++) {
+      (_starts[text.substring(p, p + length)] ??= []).add(p);
+    }
+  }
+
+  final int length;
+  final _starts = <String, List<int>>{};
+
+  /// Every start of [run], in order (empty if none).
+  List<int> startsOf(String run) => _starts[run] ?? const [];
+
+  /// The first start at or after [from] and before [to] of the run at
+  /// [at] in [other], or -1.
+  int find(String other, int at, int from, int to) {
+    if (at + length > other.length) return -1;
+    final starts = _starts[other.substring(at, at + length)];
+    if (starts == null) return -1;
+    var lo = 0;
+    var hi = starts.length;
+    while (lo < hi) {
+      final mid = (lo + hi) >> 1;
+      if (starts[mid] < from) {
+        lo = mid + 1;
+      } else {
+        hi = mid;
+      }
+    }
+    return lo < starts.length && starts[lo] < to ? starts[lo] : -1;
   }
 }
