@@ -1001,4 +1001,54 @@ class FakeBookBuddyApiClient implements BookBuddyApiClient {
         ),
     ],
   );
+
+  // Search the shelf by idea
+  /// The next answers to [searchIdeas]; by default each search finds the
+  /// books whose title or description shares a word with the idea.
+  IdeaSearchResponse Function(String query, bool includeUnread)? ideaSearch;
+  final List<({String query, bool includeUnread})> ideaSearches = [];
+  IdeaIndexStatus ideaIndexStatus = const IdeaIndexStatus(
+    totalPieces: 0,
+    embeddedPieces: 0,
+  );
+
+  @override
+  Future<IdeaSearchResponse> searchIdeas(
+    String query, {
+    bool includeUnread = false,
+  }) async {
+    ideaSearches.add((query: query, includeUnread: includeUnread));
+    final custom = ideaSearch;
+    if (custom != null) return custom(query, includeUnread);
+    final words = query.toLowerCase().split(RegExp(r'\s+'));
+    return IdeaSearchResponse(
+      query: query,
+      semantic: true,
+      includeUnread: includeUnread,
+      indexStatus: ideaIndexStatus,
+      results: [
+        for (final b in _books)
+          if (words.any(
+            (w) =>
+                w.length > 2 &&
+                '${b.title} ${b.description}'.toLowerCase().contains(w),
+          ))
+            IdeaBookResult(
+              book: b,
+              relevance: 1,
+              matches: [
+                IdeaMatch(
+                  sourceType: IdeaSourceType.bookSynopsis,
+                  snippet: b.description ?? b.title,
+                  relevance: 1,
+                  matchedBy: IdeaMatchKind.meaning,
+                ),
+              ],
+            ),
+      ],
+    );
+  }
+
+  @override
+  Future<IdeaIndexStatus> getIdeaIndexStatus() async => ideaIndexStatus;
 }

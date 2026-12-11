@@ -16,12 +16,23 @@ class AiService {
     required Map<String, AiProvider> providers,
     required Future<ApiKeyCipher> Function() cipher,
     this.serverGeminiKey,
+    Map<String, EmbeddingProvider> embeddingProviders = const {},
+    this.embeddingModel = defaultEmbeddingModel,
   }) : _db = database,
        _providers = providers,
+       _embedders = embeddingProviders,
        _cipherLoader = cipher;
+
+  /// Model that embeds the shelf for searching by idea.
+  static const defaultEmbeddingModel = 'gemini-embedding-2';
+
+  /// Size of stored vectors (`knowledge_embeddings.embedding`).
+  static const embeddingDimensions = 768;
 
   final AppDatabase _db;
   final Map<String, AiProvider> _providers;
+  final Map<String, EmbeddingProvider> _embedders;
+  final String embeddingModel;
   final Future<ApiKeyCipher> Function() _cipherLoader;
   final String? serverGeminiKey;
   ApiKeyCipher? _cipher;
@@ -164,6 +175,65 @@ class AiService {
       );
     });
     return completion;
+  }
+
+  /// Whether this server can embed text at all (an embedding provider is
+  /// installed); a key may still be missing.
+  bool get canEmbed => _embedders.isNotEmpty;
+
+  /// Embeds [inputs] with the user's provider and key, and records token
+  /// usage. Throws [AiProviderException].
+  Future<EmbeddingResult> embed(
+    TenantContext tenant,
+    List<EmbeddingInput> inputs,
+    EmbeddingTask task,
+  ) async {
+    final row = await _readRow(tenant);
+    final embedder = _embedders[row.provider];
+    if (embedder == null) {
+      throw AiProviderException(
+        AiErrorKind.invalidKey,
+        'AI provider "${row.provider}" cannot search by idea on this server.',
+      );
+    }
+    final personalKey = row.encryptedKey == null
+        ? null
+        : await (await _getCipher()).decrypt(row.encryptedKey!);
+    final apiKey = personalKey ?? serverGeminiKey;
+    if (apiKey == null) {
+      throw const AiProviderException(
+        AiErrorKind.invalidKey,
+        'No Gemini API key yet. Add one in Settings → AI.',
+      );
+    }
+    final result = await embedder.embed(
+      apiKey: apiKey,
+      model: embeddingModel,
+      inputs: inputs,
+      task: task,
+      dimensions: embeddingDimensions,
+    );
+    await _db.withTenantTx(tenant, (tx) async {
+      await tx.execute(
+        Sql.named('''
+          INSERT INTO ai_usage_events (
+            user_id, feature, provider_id, model_id,
+            prompt_tokens, completion_tokens, used_byok
+          ) VALUES (
+            @userId::uuid, 'embedding', @provider, @model,
+            @promptTokens, 0, @byok
+          )
+        '''),
+        parameters: {
+          'userId': tenant.userId,
+          'provider': embedder.id,
+          'model': embeddingModel,
+          'promptTokens': result.promptTokens,
+          'byok': personalKey != null,
+        },
+      );
+    });
+    return result;
   }
 
   Future<String> preferredModel(TenantContext tenant) async =>

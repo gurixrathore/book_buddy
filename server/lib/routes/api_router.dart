@@ -27,6 +27,8 @@ import '../services/trivia/trivia_service.dart';
 import '../services/discovery/gutendex_service.dart';
 import '../services/parsers/parsed_book_models.dart';
 import '../services/parsers/virtual_book_parser.dart';
+import '../services/search/idea_index_service.dart';
+import '../services/search/idea_search_service.dart';
 import '../services/storage/chapter_image_service.dart';
 import '../services/storage/cover_cache_service.dart';
 
@@ -39,6 +41,7 @@ class ApiRouter {
     GutendexService? gutendexService,
     http.Client? downloadClient,
     Map<String, AiProvider>? aiProviders,
+    Map<String, EmbeddingProvider>? embeddingProviders,
     int? summarySinglePassChars,
     int? triviaMinChars,
   }) : users = UserRepository(database),
@@ -60,14 +63,30 @@ class ApiRouter {
            coverCacheService ??
            CoverCacheService(storage: TenantStorage(config.storageDir)),
        chapterImages = ChapterImageService() {
+    final providers = aiProviders ?? {'gemini': GeminiAiProvider()};
     ai = AiService(
       database: database,
-      providers: aiProviders ?? {'gemini': GeminiAiProvider()},
+      providers: providers,
+      // By default the text providers that can also embed (Gemini does);
+      // test fakes that can't leave idea search to keywords.
+      embeddingProviders:
+          embeddingProviders ??
+          {
+            for (final MapEntry(:key, :value) in providers.entries)
+              if (value is EmbeddingProvider) key: value as EmbeddingProvider,
+          },
       cipher: () => ApiKeyCipher.load(
         storageDir: config.storageDir,
         base64Secret: config.secretKey,
       ),
       serverGeminiKey: config.geminiApiKey,
+    );
+    ideaIndex = IdeaIndexService(database: database, ai: ai);
+    ideaSearch = IdeaSearchService(
+      database: database,
+      ai: ai,
+      index: ideaIndex,
+      books: books,
     );
     summaries = SummaryService(
       database: database,
@@ -104,6 +123,8 @@ class ApiRouter {
   late final AiService ai;
   late final SummaryService summaries;
   late final TriviaService trivia;
+  late final IdeaIndexService ideaIndex;
+  late final IdeaSearchService ideaSearch;
 
   static const int _maxVirtualCopyBytes = 80 * 1024 * 1024; // 80 MB
 
@@ -166,6 +187,8 @@ class ApiRouter {
         _handleDeleteAnnotation,
       )
       ..get('/api/annotations/search', _handleSearchAnnotations)
+      ..get('/api/search/ideas', _handleIdeaSearch)
+      ..get('/api/search/ideas/status', _handleIdeaIndexStatus)
       ..get('/api/books/<bookId>/references', _handleListBookReferences)
       ..get('/api/books/<bookId>/backlinks', _handleBacklinks)
       ..post('/api/references', _handleCreateReference)
@@ -190,6 +213,7 @@ class ApiRouter {
             allowTestTenantHeader: config.allowTestTenantHeader,
           ),
         )
+        .addMiddleware(_reindexAfterChanges())
         .addHandler(authedRouter.call);
 
     final cascade = Cascade().add(publicRouter.call).add(authedPipeline);
@@ -813,6 +837,51 @@ class ApiRouter {
       color: color,
     );
     return _jsonOk({'results': hits.map((h) => h.toJson()).toList()});
+  }
+
+  /// `GET /api/search/ideas?q=...&includeUnread=true`
+  Future<Response> _handleIdeaSearch(Request request) async {
+    final params = request.url.queryParameters;
+    final q = params['q']?.trim() ?? '';
+    if (q.isEmpty) return _jsonError(400, 'Describe the idea to look for');
+    if (q.length > 500) {
+      return _jsonError(400, 'Keep the idea under 500 characters');
+    }
+    final result = await ideaSearch.search(
+      TenantContext.of(request),
+      q,
+      includeUnread: params['includeUnread'] == 'true',
+    );
+    return _jsonOk({'search': result.toJson()});
+  }
+
+  /// How far the shelf's idea index has got; starts indexing anything new.
+  Future<Response> _handleIdeaIndexStatus(Request request) async {
+    final tenant = TenantContext.of(request);
+    await ideaIndex.refresh(tenant);
+    var status = await ideaIndex.status(tenant);
+    if (!status.complete && ai.canEmbed && !status.indexing) {
+      ideaIndex.schedule(tenant);
+      status = await ideaIndex.status(tenant);
+    }
+    return _jsonOk({'status': status.toJson()});
+  }
+
+  /// After a successful change to books, virtual copies or notes, brings
+  /// the reader's idea index up to date in the background.
+  Middleware _reindexAfterChanges() {
+    return (Handler inner) {
+      return (Request request) async {
+        final response = await inner(request);
+        if (request.method != 'GET' &&
+            response.statusCode < 300 &&
+            (request.url.path.startsWith('api/books') ||
+                request.url.path.startsWith('api/annotations'))) {
+          ideaIndex.schedule(TenantContext.of(request));
+        }
+        return response;
+      };
+    };
   }
 
   Future<Response> _handleListBookReferences(
