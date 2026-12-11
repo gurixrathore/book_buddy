@@ -9,6 +9,7 @@ import '../../core/widgets/error_state.dart';
 import '../notebook/annotation_composer_sheet.dart';
 import '../notebook/annotation_style.dart';
 import '../notebook/annotation_thread_card.dart';
+import 'pdf_chapter_mapping.dart';
 
 /// Spoiler-guarded chapter text. Text past the current bookmark is only
 /// fetched from the server after the reader explicitly opts in.
@@ -17,10 +18,15 @@ class ChapterReaderScreen extends ConsumerStatefulWidget {
     super.key,
     required this.bookId,
     required this.chapterIndex,
+    this.initialCharOffset,
   });
 
   final String bookId;
   final int chapterIndex;
+
+  /// Book-wide character to open at (e.g. coming from the original pages);
+  /// null opens at the chapter's start.
+  final int? initialCharOffset;
 
   @override
   ConsumerState<ChapterReaderScreen> createState() =>
@@ -29,6 +35,11 @@ class ChapterReaderScreen extends ConsumerStatefulWidget {
 
 class _ChapterReaderScreenState extends ConsumerState<ChapterReaderScreen> {
   bool _readAhead = false;
+  bool _openedAtStart = false;
+
+  /// Where [widget.initialCharOffset] put the reader: switching back to the
+  /// original pages without scrolling returns to that exact spot.
+  ({double scroll, int char})? _landed;
   final _scroll = ScrollController();
   final _listKey = GlobalKey();
 
@@ -63,8 +74,13 @@ class _ChapterReaderScreenState extends ConsumerState<ChapterReaderScreen> {
 
   /// Scroll offset that puts [heading] at the top of the reader, or null
   /// if the text isn't laid out yet.
-  double? _scrollOffsetOf(ChapterContentSlice slice, ChapterHeading heading) {
-    final at = heading.startCharOffset - slice.startCharOffset;
+  double? _scrollOffsetOf(ChapterContentSlice slice, ChapterHeading heading) =>
+      _scrollOffsetAt(slice, heading.startCharOffset);
+
+  /// Scroll offset that puts book-wide character [charOffset] at the top of
+  /// the reader, or null if the text isn't laid out yet.
+  double? _scrollOffsetAt(ChapterContentSlice slice, int charOffset) {
+    final at = charOffset - slice.startCharOffset;
     final blocks = _textBlocks(slice);
     final i = blocks.lastIndexWhere((b) => b.from <= at);
     if (i < 0) return null;
@@ -81,6 +97,47 @@ class _ChapterReaderScreenState extends ConsumerState<ChapterReaderScreen> {
     final top = text.localToGlobal(caret.topLeft).dy;
     final listTop = list.localToGlobal(Offset.zero).dy;
     return _scroll.offset + top - listTop - 12;
+  }
+
+  /// Book-wide character at the end of the reader's top line, or null
+  /// before layout. The line's end, so a PDF page starting mid-line counts
+  /// as on screen.
+  int? _charAtTop(ChapterContentSlice slice) {
+    final list = _listKey.currentContext?.findRenderObject();
+    if (list is! RenderBox || !list.hasSize) return null;
+    final point = list.localToGlobal(const Offset(0, 24));
+    final blocks = _textBlocks(slice);
+    for (var i = blocks.length - 1; i >= 0; i--) {
+      final text = _textBox(i);
+      if (text == null || !text.hasSize) continue;
+      if (text.localToGlobal(Offset.zero).dy > point.dy) continue;
+      final origin = text.localToGlobal(Offset.zero);
+      final at = text.getPositionForPoint(
+        Offset(origin.dx + text.size.width - 1, point.dy),
+      );
+      return slice.startCharOffset + blocks[i].from + at.offset;
+    }
+    return blocks.isEmpty ? null : slice.startCharOffset + blocks.first.from;
+  }
+
+  /// Scrolls to [widget.initialCharOffset] once the chapter is laid out.
+  void _openAtStartOffset(ChapterContentSlice slice, [int tries = 3]) {
+    final at = widget.initialCharOffset;
+    if (_openedAtStart || at == null) return;
+    WidgetsBinding.instance.addPostFrameCallback((_) {
+      if (!mounted || _openedAtStart) return;
+      final target = _scrollOffsetAt(
+        slice,
+        at.clamp(slice.startCharOffset, slice.visibleEndCharOffset),
+      );
+      if (target == null) {
+        if (tries > 0) _openAtStartOffset(slice, tries - 1);
+        return;
+      }
+      _openedAtStart = true;
+      _scroll.jumpTo(target.clamp(0, _scroll.position.maxScrollExtent));
+      _landed = (scroll: _scroll.offset, char: at);
+    });
   }
 
   /// The section the reader is in: the last heading at or above the top
@@ -115,6 +172,53 @@ class _ChapterReaderScreenState extends ConsumerState<ChapterReaderScreen> {
       duration: const Duration(milliseconds: 350),
       curve: Curves.easeInOutCubic,
     );
+  }
+
+  /// The PDF page that the "Original pages" button opens: the bookmark's
+  /// page when it's in this chapter, else the chapter's first page. Null
+  /// unless the book is a PDF that knows where the chapter starts.
+  int? _originalPageFor(VirtualCopyOverview? overview) {
+    if (overview?.virtualCopy.format != VirtualCopyFormat.pdf) return null;
+    final chapter = overview!.chapters
+        .where((c) => c.chapterIndex == widget.chapterIndex)
+        .firstOrNull;
+    final start = chapter?.startPdfPage;
+    if (start == null) return null;
+    final bookmark = ref
+        .watch(bookDetailProvider(widget.bookId))
+        .valueOrNull
+        ?.currentBookmark;
+    if (bookmark == null) return start;
+    final page = bookmark.pageNumber + overview.virtualCopy.pdfPageOffset;
+    final end = chapter!.endPdfPage ?? start;
+    return page >= start && page <= end ? page : start;
+  }
+
+  /// Switches to the original pages: at the page being read once the
+  /// reader has scrolled, else at [fallbackPage].
+  void _openOriginal(
+    VirtualCopyOverview overview,
+    ChapterContentSlice? slice,
+    int fallbackPage,
+  ) {
+    var page = fallbackPage;
+    final chapter = overview.chapters
+        .where((c) => c.chapterIndex == widget.chapterIndex)
+        .firstOrNull;
+    final landed = _landed;
+    final at =
+        landed != null &&
+            _scroll.hasClients &&
+            (_scroll.offset - landed.scroll).abs() < 2
+        ? landed.char
+        : slice == null
+        ? null
+        : _charAtTop(slice);
+    final scrolled = _scroll.hasClients && _scroll.offset > 1;
+    if (chapter != null && at != null && (scrolled || landed != null)) {
+      page = pdfPageForChar(chapter, at) ?? page;
+    }
+    replaceBookPage(context, '/books/${widget.bookId}/original?page=$page');
   }
 
   Future<void> _enableReadAhead() async {
@@ -588,8 +692,9 @@ class _ChapterReaderScreenState extends ConsumerState<ChapterReaderScreen> {
       readAhead: _readAhead,
     );
     final sliceAsync = ref.watch(chapterSliceProvider(key));
-    final chapterCount =
-        ref.watch(virtualCopyProvider(widget.bookId)).valueOrNull?.chapters.length;
+    final overview = ref.watch(virtualCopyProvider(widget.bookId)).valueOrNull;
+    final chapterCount = overview?.chapters.length;
+    final pdfPage = _originalPageFor(overview);
     final theme = Theme.of(context);
     final scheme = theme.colorScheme;
     final annotations =
@@ -611,12 +716,22 @@ class _ChapterReaderScreenState extends ConsumerState<ChapterReaderScreen> {
       appBar: AppBar(
         title: Text(sliceAsync.valueOrNull?.title ?? 'Chapter'),
         actions: [
-          if (loadedSlice != null && loadedSlice.headings.isNotEmpty)
+          // Always takes its slot (greyed out without sections), so the
+          // buttons after it stay put, as in the original pages' bar.
+          IconButton(
+            key: const Key('jump_to_section'),
+            tooltip: 'Jump to section',
+            onPressed: loadedSlice != null && loadedSlice.headings.isNotEmpty
+                ? () => _showSections(loadedSlice)
+                : null,
+            icon: const Icon(Icons.toc_rounded),
+          ),
+          if (pdfPage != null)
             IconButton(
-              key: const Key('jump_to_section'),
-              tooltip: 'Jump to section',
-              onPressed: () => _showSections(loadedSlice),
-              icon: const Icon(Icons.toc_rounded),
+              key: const Key('open_original_pages'),
+              tooltip: 'Original pages',
+              onPressed: () => _openOriginal(overview!, loadedSlice, pdfPage),
+              icon: const Icon(Icons.picture_as_pdf_outlined),
             ),
           if (loadedSlice != null)
             IconButton(
@@ -651,6 +766,7 @@ class _ChapterReaderScreenState extends ConsumerState<ChapterReaderScreen> {
             fontSize: 17,
           );
           final blocks = _textBlocks(slice);
+          _openAtStartOffset(slice);
           return Align(
             alignment: Alignment.topCenter,
             child: ConstrainedBox(

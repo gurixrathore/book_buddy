@@ -42,6 +42,7 @@ final appRouterProvider = Provider<GoRouter>((ref) {
             'trivia',
             'notebook',
             'chapters/:chapterIndex',
+            'original',
           ])
             GoRoute(
               path: path,

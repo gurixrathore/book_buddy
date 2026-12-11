@@ -1,3 +1,5 @@
+import 'dart:typed_data';
+
 import 'package:book_buddy_app/core/api_client.dart';
 import 'package:book_buddy_shared/book_buddy_shared.dart';
 import 'package:dio/dio.dart';
@@ -393,7 +395,12 @@ class FakeBookBuddyApiClient implements BookBuddyApiClient {
 
   @override
   Future<VirtualCopyOverview?> getVirtualCopy(String bookId) async =>
-      copies.containsKey(bookId) ? _buildOverview(bookId) : null;
+      copies.containsKey(bookId)
+      ? overviewOverrides[bookId] ?? _buildOverview(bookId)
+      : null;
+
+  /// Overviews returned as they are, instead of built from the bookmarks.
+  final overviewOverrides = <String, VirtualCopyOverview>{};
 
   @override
   Future<VirtualCopyOverview> linkVirtualCopyUrl(
@@ -419,6 +426,20 @@ class FakeBookBuddyApiClient implements BookBuddyApiClient {
   @override
   Future<void> deleteVirtualCopy(String bookId) async {
     copies.remove(bookId);
+  }
+
+  /// Book files by book id, for the original-layout view.
+  final files = <String, Uint8List>{};
+
+  @override
+  Future<Uint8List> downloadVirtualCopyFile(
+    String bookId, {
+    void Function(int received, int total)? onProgress,
+  }) async {
+    final file = files[bookId];
+    if (file == null) throw StateError('No file for $bookId');
+    onProgress?.call(file.length, file.length);
+    return file;
   }
 
   @override

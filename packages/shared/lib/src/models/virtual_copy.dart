@@ -257,6 +257,7 @@ class VirtualChapter {
     this.headings = const [],
     this.images = const [],
     this.styles = const [],
+    this.pdfPageStarts = const [],
   });
 
   final String id;
@@ -281,6 +282,10 @@ class VirtualChapter {
   /// Bold, italic, underlined and code text, in reading order.
   final List<TextStyleRun> styles;
 
+  /// Book-wide offset where each PDF page starts: entry i is page
+  /// [startPdfPage] + i. Empty when unknown.
+  final List<int> pdfPageStarts;
+
   factory VirtualChapter.fromJson(Map<String, dynamic> json) {
     return VirtualChapter(
       id: json['id'] as String,
@@ -298,6 +303,9 @@ class VirtualChapter {
       headings: ChapterHeading.listFromJson(json['headings']),
       images: ChapterImage.listFromJson(json['images']),
       styles: TextStyleRun.listFromJson(json['styles']),
+      pdfPageStarts: [
+        for (final o in json['pdfPageStarts'] as List? ?? const []) o as int,
+      ],
     );
   }
 
@@ -317,6 +325,7 @@ class VirtualChapter {
     'headings': [for (final h in headings) h.toJson()],
     'images': [for (final i in images) i.toJson()],
     'styles': [for (final r in styles) r.toJson()],
+    'pdfPageStarts': pdfPageStarts,
   };
 }
 

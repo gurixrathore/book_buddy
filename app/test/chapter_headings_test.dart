@@ -173,11 +173,13 @@ void main() {
     );
   });
 
-  testWidgets('No Jump to section button for a chapter without headings', (
-    tester,
-  ) async {
+  testWidgets('Jump to section is greyed out for a chapter without '
+      'headings, keeping its place', (tester) async {
     await openReader(tester, withHeadings: false);
     expect(find.byKey(const Key('chapter_notes_button')), findsOneWidget);
-    expect(find.byKey(const Key('jump_to_section')), findsNothing);
+    final button = tester.widget<IconButton>(
+      find.byKey(const Key('jump_to_section')),
+    );
+    expect(button.onPressed, isNull);
   });
 }

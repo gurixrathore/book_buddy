@@ -6,6 +6,7 @@ import '../features/notebook/notebook_screen.dart';
 import '../features/summaries/summaries_screen.dart';
 import '../features/trivia/trivia_screen.dart';
 import '../features/virtual_copy/chapter_reader_screen.dart';
+import '../features/virtual_copy/original_book_screen.dart';
 import '../features/virtual_copy/virtual_copy_screen.dart';
 
 /// The page for a book location below `/books/:bookId/` (virtual copy,
@@ -33,17 +34,24 @@ Widget? bookPageFor(Uri uri) {
           : TriviaMode.preResume,
     ),
     'notebook' when s.length == 3 => NotebookScreen(bookId: bookId),
+    'original' when s.length == 3 => OriginalBookScreen(
+      bookId: bookId,
+      initialPdfPage: int.tryParse(q['page'] ?? ''),
+    ),
     'chapters' when s.length == 4 => ChapterReaderScreen(
       bookId: bookId,
       chapterIndex: int.tryParse(s[3]) ?? 0,
+      initialCharOffset: int.tryParse(q['at'] ?? ''),
     ),
     _ => null,
   };
 }
 
-/// Whether [location] is the chapter reader (the shelf hides for it).
+/// Whether [location] is a reader, of chapters or of the original pages
+/// (the shelf hides for them).
 bool isChapterLocation(String? location) =>
-    location != null && RegExp(r'^/books/[^/]+/chapters/').hasMatch(location);
+    location != null &&
+    RegExp(r'^/books/[^/]+/(chapters/|original)').hasMatch(location);
 
 /// Marks the book panel on the home screen, so that book pages open inside
 /// it instead of covering the whole window.
