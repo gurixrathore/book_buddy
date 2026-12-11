@@ -20,6 +20,7 @@ void main() {
   late AppDatabase db;
   late Directory storageDir;
   late FakeEmbeddingProvider embedder;
+  late FakeAiProvider generator;
   late ApiRouter router;
   late Handler handler;
 
@@ -55,6 +56,7 @@ void main() {
       tier: SubscriptionTier.free,
     );
     embedder = FakeEmbeddingProvider();
+    generator = FakeAiProvider();
     router = ApiRouter(
       config: config,
       database: db,
@@ -70,7 +72,7 @@ void main() {
           headers: {'content-type': 'text/plain; charset=utf-8'},
         ),
       ),
-      aiProviders: {'gemini': FakeAiProvider()},
+      aiProviders: {'gemini': generator},
       embeddingProviders: {'gemini': embedder},
     );
     handler = router.buildHandler();
@@ -81,6 +83,9 @@ void main() {
     embedder.calls.clear();
     embedder.failWith = null;
     embedder.failTimes = null;
+    generator.calls.clear();
+    generator.failWith = null;
+    generator.jsonAnswer = null;
     for (final table in ['books', 'user_settings', 'ai_usage_events']) {
       await db.pool.execute(
         Sql.named('DELETE FROM $table WHERE user_id IN (@a::uuid, @b::uuid)'),
@@ -213,6 +218,84 @@ void main() {
     router.ideaIndex.schedule(tenantA);
     await router.ideaIndex.whenIdle(tenantA);
   }
+
+  /// A relevance-check answer rating each numbered book in the prompt by
+  /// its title.
+  String Function(String) rateByTitle(Map<String, int> ratings) {
+    return (prompt) {
+      final books = RegExp(r'^\[(\d+)\] "([^"]*)"', multiLine: true);
+      return jsonEncode({
+        'ratings': [
+          for (final m in books.allMatches(prompt))
+            {'book': int.parse(m[1]!), 'rating': ratings[m[2]] ?? 0},
+        ],
+      });
+    };
+  }
+
+  group('idea search helpers', () {
+    test('skips front and back matter but keeps short real chapters', () {
+      const body = 'word ';
+      final long = body * 80;
+      bool skip(String title, String text, {bool afterBody = true}) =>
+          IdeaIndexService.isBoilerplateChapter(
+            title,
+            text,
+            afterBody: afterBody,
+          );
+      for (final title in [
+        'copyright',
+        'Dedication',
+        'Acknowledgments',
+        'About the authors',
+        'about the cover illustration',
+        'references',
+        'Bibliography',
+        'Index',
+        'Notes',
+        'THE END',
+        'Table of Contents',
+      ]) {
+        expect(skip(title, long), isTrue, reason: title);
+      }
+      for (final title in [
+        'preface',
+        'about this book',
+        '3 Indexing pipeline: Creating a knowledge base',
+        'appendix A Discovering graphs',
+        'Chapter 4. Notes from underground',
+      ]) {
+        expect(skip(title, long), isFalse, reason: title);
+      }
+      // A title page before the book starts; a short chapter after it.
+      expect(skip("Sutskever's List", body * 30, afterBody: false), isTrue);
+      expect(skip('CHAPTER III. The Truth', body * 30), isFalse);
+    });
+
+    test('reads the relevance ratings and ignores stray entries', () {
+      final ratings = IdeaSearchService.parseRatings(
+        jsonEncode({
+          'ratings': [
+            {'book': 0, 'rating': 3},
+            {'book': 1, 'rating': 9},
+            {'book': 7, 'rating': 2},
+            {'book': '2', 'rating': 1},
+            'junk',
+          ],
+        }),
+        3,
+      );
+      expect(ratings, {0: 3, 1: 3});
+      expect(
+        () => IdeaSearchService.parseRatings('Summary #1', 3),
+        throwsFormatException,
+      );
+      expect(
+        () => IdeaSearchService.parseRatings('{"scores": []}', 3),
+        throwsFormatException,
+      );
+    });
+  });
 
   group('IdeaText', () {
     test('chunks overlap, keep book-wide offsets and fold short tails', () {
@@ -439,6 +522,97 @@ void main() {
         expect(passages.first.startCharOffset, isNotNull);
       },
     );
+
+    test('keeps only books the model rates as related, best first', () async {
+      await saveKey();
+      final cities = await addBook(
+        'Systems of the Street',
+        description:
+            'How self-reinforcing feedback loops shape traffic in growing '
+            'cities.',
+      );
+      await addBook(
+        'Loop Knitting',
+        description: 'Knitting loops and stitches for winter scarves.',
+      );
+      await addBook(
+        'Street Birds',
+        description: 'Sparrows and pigeons of the city street.',
+      );
+      await indexShelf();
+
+      // Without a usable answer the check is skipped: everything retrieved.
+      final unchecked = await search('loops');
+      expect(
+        unchecked.results.map((r) => r.book.title),
+        containsAll(['Systems of the Street', 'Loop Knitting']),
+      );
+
+      generator.jsonAnswer = rateByTitle({
+        'Systems of the Street': 3,
+        'Street Birds': 1,
+        'Loop Knitting': 0,
+      });
+      final checked = await search('loops');
+      final titles = checked.results.map((r) => r.book.title).toList();
+      expect(checked.results.first.book.id, cities);
+      expect(titles, isNot(contains('Loop Knitting')));
+      if (titles.contains('Street Birds')) {
+        expect(titles.indexOf('Street Birds'), greaterThan(0));
+      }
+      final call = generator.calls.last;
+      expect(call.model, IdeaSearchService.relevanceModel);
+      expect(call.prompt, contains('Idea: loops\n'));
+      expect(call.prompt, contains('"Loop Knitting" by A. Writer'));
+      final usage = await db.pool.execute(
+        Sql.named('''
+          SELECT COUNT(*) FROM ai_usage_events
+          WHERE user_id = @u::uuid AND feature = 'idea_search'
+        '''),
+        parameters: {'u': tenantAId},
+      );
+      // One usage row per check, including the skipped one above.
+      expect(usage.single[0], generator.calls.length);
+
+      // The same search again uses the saved ratings.
+      final calls = generator.calls.length;
+      await search('loops');
+      expect(generator.calls.length, calls);
+    });
+
+    test('never shows the check passages past the bookmark', () async {
+      await saveKey();
+      final bookId = await addBook('The Valley Mill', link: true);
+      await bookmarkAt(bookId, 10, 'lit the stove');
+      await indexShelf();
+      generator.jsonAnswer = rateByTitle({'The Valley Mill': 3});
+
+      const idea = 'a parent kept secret from his child';
+      await search(idea);
+      expect(generator.calls, isNotEmpty);
+      expect(generator.allPrompts, isNot(contains('long-lost')));
+
+      // Only once the reader asks to include unread passages.
+      final all = await search(idea, includeUnread: true);
+      expect(generator.calls.last.prompt, contains('long-lost'));
+      expect(all.results.single.book.id, bookId);
+    });
+
+    test('keeps the results when the check fails', () async {
+      await saveKey();
+      await addBook(
+        'Systems of the Street',
+        description: 'Feedback loops shape traffic in growing cities.',
+      );
+      await indexShelf();
+      generator.failWith = const AiProviderException(
+        AiErrorKind.rateLimited,
+        'Gemini quota or rate limit reached.',
+      );
+      final res = await search('feedback loops in cities');
+      expect(res.results.single.book.title, 'Systems of the Street');
+      expect(res.notice, isNull);
+    });
 
     test('finished books count as read', () async {
       await saveKey();

@@ -1,3 +1,5 @@
+import 'dart:convert';
+import 'dart:io';
 import 'dart:math' as math;
 
 import 'package:book_buddy_shared/book_buddy_shared.dart';
@@ -48,8 +50,19 @@ class IdeaSearchService {
   /// score 0.61 and noise 0.58), so the window is narrow.
   static const _similarityWindow = 0.035;
 
-  static const _maxBooks = 20;
+  static const _maxBooks = 12;
   static const _matchesPerBook = 3;
+
+  /// The fast model that checks which candidate books really discuss the
+  /// idea. Embedding similarities bunch closely, so a query nothing on the
+  /// shelf is about still has near neighbours; the check drops those.
+  static const relevanceModel = 'gemini-3.5-flash-lite';
+
+  /// Ratings from the relevance check, by prompt, so repeating a search
+  /// (or the app searching again when indexing finishes with nothing new)
+  /// doesn't ask again.
+  final _checkCache = <String, Map<int, int>>{};
+  static const _checkCacheSize = 100;
 
   /// Recent query vectors, so repeating or refining a search (or flipping
   /// "include unread") doesn't call the model again.
@@ -138,23 +151,11 @@ class IdeaSearchService {
       fused.putIfAbsent(h.id, () => _Fused(h)).add(1 / (_rrfK + rank), false);
     }
 
-    // Unread passages that would have made the cut, per book.
-    final weakest = fused.values
-        .where((f) => f.byMeaning)
-        .map((f) => f.hit.similarity!)
-        .fold<double?>(null, (m, s) => m == null ? s : math.min(m, s));
-    final hiddenPerBook = <String, int>{};
-    for (final h in hits.hidden) {
-      if (h.similarity! >= (weakest ?? bestSim - _similarityWindow)) {
-        hiddenPerBook.update(h.bookId, (n) => n + 1, ifAbsent: () => 1);
-      }
-    }
-
     final byBook = <String, List<_Fused>>{};
     for (final f in fused.values) {
       byBook.putIfAbsent(f.hit.bookId, () => []).add(f);
     }
-    final ranked = <({String bookId, double score, List<_Fused> pieces})>[];
+    final ranked = <_RankedBook>[];
     for (final MapEntry(key: bookId, value: pieces) in byBook.entries) {
       pieces.sort((a, b) => b.score.compareTo(a.score));
       // The best piece counts most; more good pieces lift a book a little.
@@ -162,7 +163,7 @@ class IdeaSearchService {
       for (var i = 0; i < pieces.length && i < _matchesPerBook; i++) {
         score += pieces[i].score / (1 << (i * 2));
       }
-      ranked.add((bookId: bookId, score: score, pieces: pieces));
+      ranked.add(_RankedBook(bookId, score, pieces));
     }
     ranked.sort((a, b) => b.score.compareTo(a.score));
 
@@ -170,15 +171,15 @@ class IdeaSearchService {
         ? 1.0
         : fused.values.map((f) => f.score).reduce(math.max);
     final topBook = ranked.isEmpty ? 1.0 : ranked.first.score;
-    final results = <IdeaBookResult>[];
+    var candidates = <_Candidate>[];
     for (final r in ranked.take(_maxBooks)) {
       final book = await books.getBookById(tenant, r.bookId);
       if (book == null) continue;
-      results.add(
-        IdeaBookResult(
+      candidates.add(
+        _Candidate(
+          ranked: r,
           book: book,
           relevance: r.score / topBook,
-          hiddenUnreadCount: hiddenPerBook[r.bookId] ?? 0,
           matches: [
             for (final f in r.pieces.take(_matchesPerBook))
               IdeaMatch(
@@ -203,6 +204,39 @@ class IdeaSearchService {
         ),
       );
     }
+    final checked = await _keepRelevant(tenant, q, candidates);
+    if (checked != null) candidates = checked;
+
+    // Unread passages that would have made the cut, per book: at least as
+    // close as the weakest meaning match still shown. When the check left
+    // no meaning matches, only unread passages clearly closer than anything
+    // readable count.
+    final weakest = candidates
+        .expand((c) => c.ranked.pieces)
+        .where((f) => f.byMeaning)
+        .map((f) => f.hit.similarity!)
+        .fold<double?>(null, (m, s) => m == null ? s : math.min(m, s));
+    final hiddenFloor =
+        weakest ??
+        (checked == null
+            ? bestSim - _similarityWindow
+            : bestSim + _similarityWindow);
+    final hiddenPerBook = <String, int>{};
+    for (final h in hits.hidden) {
+      if (h.similarity! >= hiddenFloor) {
+        hiddenPerBook.update(h.bookId, (n) => n + 1, ifAbsent: () => 1);
+      }
+    }
+
+    final results = [
+      for (final c in candidates)
+        IdeaBookResult(
+          book: c.book,
+          relevance: c.relevance,
+          hiddenUnreadCount: hiddenPerBook[c.book.id] ?? 0,
+          matches: c.matches,
+        ),
+    ];
 
     // Embed whatever is new in the background for next time.
     if (ai.canEmbed && !status.complete) {
@@ -219,6 +253,132 @@ class IdeaSearchService {
       indexStatus: status,
       notice: notice,
     );
+  }
+
+  /// Asks the reader's model which of [candidates] actually discuss [q],
+  /// judging only what the reader would see (titles, authors and the shown
+  /// snippets, so nothing past a bookmark unless they asked for it).
+  /// Returns the books rated related, best first, or null when the check
+  /// couldn't run (no key, rate limit, bad answer): then the results stand
+  /// as retrieved.
+  Future<List<_Candidate>?> _keepRelevant(
+    TenantContext tenant,
+    String q,
+    List<_Candidate> candidates,
+  ) async {
+    if (q.isEmpty || candidates.isEmpty) return null;
+    final prompt = relevancePrompt(q, [
+      for (final c in candidates)
+        (
+          title: c.book.title,
+          authors: c.book.authors,
+          snippets: [for (final m in c.matches) m.snippet],
+        ),
+    ]);
+    Map<int, int>? ratings = _checkCache.remove(prompt);
+    if (ratings == null) {
+      try {
+        final completion = await ai.generate(
+          tenant,
+          feature: 'idea_search',
+          systemInstruction: _relevanceInstruction,
+          prompt: prompt,
+          modelOverride: relevanceModel,
+          temperature: 0,
+          maxOutputTokens: 1024,
+          jsonSchema: _relevanceSchema,
+        );
+        ratings = parseRatings(completion.text, candidates.length);
+      } on AiProviderException catch (e) {
+        stderr.writeln('Idea search relevance check skipped: ${e.message}');
+        return null;
+      } on FormatException catch (e) {
+        stderr.writeln('Idea search relevance check unreadable: $e');
+        return null;
+      }
+    }
+    _checkCache[prompt] = ratings;
+    if (_checkCache.length > _checkCacheSize) {
+      _checkCache.remove(_checkCache.keys.first);
+    }
+    final kept = [
+      for (var i = 0; i < candidates.length; i++)
+        // A book the model skipped is kept as loosely related.
+        if ((ratings[i] ?? 1) > 0) (i: i, rating: ratings[i] ?? 1),
+    ]..sort((a, b) => b.rating != a.rating ? b.rating - a.rating : a.i - b.i);
+    return [
+      for (final k in kept)
+        candidates[k.i].withRelevance(
+          (k.rating + candidates[k.i].relevance) / 4,
+        ),
+    ];
+  }
+
+  static const _relevanceInstruction =
+      'You check search results for a reader looking for an idea on their '
+      'own bookshelf. For each numbered book, judge from its title, authors '
+      'and excerpts whether it discusses the idea the reader describes. '
+      'Rate 3 when an excerpt discusses the idea directly; 2 when the book '
+      'is clearly about the idea or a close part of it; 1 when it is on a '
+      'related topic but not the idea itself; 0 when it is unrelated. '
+      'Sharing a few words or a broad field (such as computing) is not '
+      'enough for more than 0. Rate every book.';
+
+  static const _relevanceSchema = {
+    'type': 'object',
+    'properties': {
+      'ratings': {
+        'type': 'array',
+        'items': {
+          'type': 'object',
+          'properties': {
+            'book': {'type': 'integer'},
+            'rating': {'type': 'integer', 'minimum': 0, 'maximum': 3},
+          },
+          'required': ['book', 'rating'],
+        },
+      },
+    },
+    'required': ['ratings'],
+  };
+
+  /// The relevance-check prompt: the idea, then numbered books with what
+  /// the reader would see of each.
+  static String relevancePrompt(
+    String q,
+    List<({String title, List<String> authors, List<String> snippets})> books,
+  ) {
+    final buf = StringBuffer('Idea: $q\n\nBooks:\n');
+    for (var i = 0; i < books.length; i++) {
+      final b = books[i];
+      buf.write('[$i] "${b.title}"');
+      if (b.authors.isNotEmpty) buf.write(' by ${b.authors.join(', ')}');
+      buf.writeln();
+      for (final s in b.snippets) {
+        final text = s.replaceAll(RegExp(r'\s+'), ' ').trim();
+        if (text.isNotEmpty) buf.writeln('  - $text');
+      }
+    }
+    return buf.toString();
+  }
+
+  /// Ratings by book number from the model's JSON answer; ratings for
+  /// unknown books or out of range are ignored. Throws [FormatException]
+  /// for an answer that isn't the expected JSON.
+  static Map<int, int> parseRatings(String text, int books) {
+    final json = jsonDecode(text);
+    final list = json is Map<String, dynamic> ? json['ratings'] : null;
+    if (list is! List) throw FormatException('No ratings in: $text');
+    final ratings = <int, int>{};
+    for (final item in list) {
+      if (item is! Map) continue;
+      final book = item['book'];
+      final rating = item['rating'];
+      if (book is int && rating is int && book >= 0 && book < books) {
+        ratings[book] = rating.clamp(0, 3);
+      }
+    }
+    return ratings;
   }
 
   Future<List<double>> _queryVector(TenantContext tenant, String q) async {
@@ -347,6 +507,35 @@ class _Hit {
   final int? end;
   final String content;
   final double? similarity;
+}
+
+class _RankedBook {
+  _RankedBook(this.bookId, this.score, this.pieces);
+
+  final String bookId;
+  final double score;
+  final List<_Fused> pieces;
+}
+
+class _Candidate {
+  const _Candidate({
+    required this.ranked,
+    required this.book,
+    required this.relevance,
+    required this.matches,
+  });
+
+  final _RankedBook ranked;
+  final Book book;
+  final double relevance;
+  final List<IdeaMatch> matches;
+
+  _Candidate withRelevance(double value) => _Candidate(
+    ranked: ranked,
+    book: book,
+    relevance: value,
+    matches: matches,
+  );
 }
 
 class _Fused {

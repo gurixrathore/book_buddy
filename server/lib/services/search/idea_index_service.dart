@@ -61,6 +61,40 @@ class IdeaIndexService {
 
   static const _synopsis = 'book_synopsis';
   static const _passage = 'virtual_chunk';
+
+  /// Bumped when the way passages are cut or chosen changes, so every book
+  /// is rebuilt once (unchanged passages keep their embeddings).
+  static const _passageVersion = 'p2';
+
+  /// Front and back matter that says nothing about a book's ideas but
+  /// matches almost any query: copyright and dedication pages, thanks,
+  /// author bios, reference lists and indexes.
+  static final _boilerplateTitle = RegExp(
+    r'^\s*(copyright|dedication|acknowledge?ments?|about the authors?|'
+    r'about the cover( illustration)?|references|bibliography|(the )?index|'
+    r'(end)?notes|the end)\s*\.?\s*$',
+    caseSensitive: false,
+  );
+
+  /// Chapters shorter than this many words before the first full-length
+  /// one are title pages, and skipped.
+  static const _minChapterWords = 60;
+
+  /// Whether a chapter with [title] and [text] is left out of idea search.
+  /// [afterBody]: a full-length chapter came earlier, so a short one is a
+  /// real (if brief) chapter rather than a title page.
+  static bool isBoilerplateChapter(
+    String title,
+    String text, {
+    required bool afterBody,
+  }) {
+    if (SummaryService.isContentsPage(title)) return true;
+    if (_boilerplateTitle.hasMatch(title)) return true;
+    return !afterBody && _wordCount(text) < _minChapterWords;
+  }
+
+  static int _wordCount(String text) => RegExp(r'\S+').allMatches(text).length;
+
   static const _annotation = 'annotation';
 
   /// Whether a background job is embedding [tenant]'s shelf.
@@ -227,7 +261,7 @@ class IdeaIndexService {
               id: r[0] as String,
               sigs: {
                 _synopsis: r[1] as String,
-                _passage: r[2] as String,
+                _passage: '$_passageVersion:${r[2] as String}',
                 _annotation: r[3] as String,
               },
             ),
@@ -383,15 +417,17 @@ class IdeaIndexService {
       parameters: params,
     );
     final pieces = <_Piece>[];
+    var afterBody = false;
     for (final r in rows) {
       final index = r[0] as int;
       final title = r[1] as String;
-      // A contents page lists later chapters' titles: never searchable.
-      if (SummaryService.isContentsPage(title)) continue;
-      for (final c in IdeaText.chunk(
-        r[3] as String,
-        chapterStart: r[2] as int,
-      )) {
+      final text = r[3] as String;
+      // Contents pages list later chapters' titles, and front and back
+      // matter match any query: neither is searchable.
+      final skip = isBoilerplateChapter(title, text, afterBody: afterBody);
+      if (!skip && _wordCount(text) >= _minChapterWords) afterBody = true;
+      if (skip) continue;
+      for (final c in IdeaText.chunk(text, chapterStart: r[2] as int)) {
         pieces.add(
           _Piece(
             key: '$index:${c.startCharOffset}',
