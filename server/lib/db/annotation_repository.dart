@@ -200,6 +200,18 @@ class AnnotationRepository {
           'The selected span is outside the book text.',
         );
       }
+    } else if (hasOffsets && req.parentAnnotationId == null) {
+      // A note on a spot in the book (a page of an EPUB, which has no
+      // printed page numbers): kept there if the spot is in the text.
+      final span = (await _anchorerFor(
+        tenant,
+        bookId,
+      ))?.spanFromOffsets(req.startCharOffset!, req.endCharOffset!);
+      if (span != null) {
+        chapterIndex = span.chapterIndex;
+        start = span.startCharOffset;
+        end = span.endCharOffset;
+      }
     }
 
     final tags = normalizeAnnotationTags(req.tags, noteText: note);

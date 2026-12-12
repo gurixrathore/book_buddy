@@ -18,8 +18,21 @@ class NewQuoteMode extends ComposerMode {
 
 /// A standalone note on a page, a chapter or the whole book.
 class NewNoteMode extends ComposerMode {
-  const NewNoteMode({this.pageNumber});
+  const NewNoteMode({
+    this.pageNumber,
+    this.chapterIndex,
+    this.chapterLabel,
+    this.startCharOffset,
+    this.endCharOffset,
+  });
   final int? pageNumber;
+
+  /// Where in the virtual copy the note belongs (an EPUB page on screen),
+  /// so it shows there again.
+  final int? chapterIndex;
+  final String? chapterLabel;
+  final int? startCharOffset;
+  final int? endCharOffset;
 }
 
 /// A passage selected in the virtual chapter text.
@@ -130,7 +143,12 @@ class _AnnotationComposerSheetState
         _ => editing?.pageNumber?.toString() ?? '',
       },
     );
-    _chapter = TextEditingController(text: editing?.chapterLabel ?? '');
+    _chapter = TextEditingController(
+      text: switch (mode) {
+        NewNoteMode(:final chapterLabel) => chapterLabel ?? '',
+        _ => editing?.chapterLabel ?? '',
+      },
+    );
     _tags = TextEditingController(
       text: editing == null ? '' : editing.tags.map((t) => '#$t').join(' '),
     );
@@ -233,6 +251,16 @@ class _AnnotationComposerSheetState
             ),
           );
         case NewQuoteMode() || NewNoteMode():
+          final spot = switch (mode) {
+            NewNoteMode(:final startCharOffset?, :final endCharOffset?)
+                when !_isHighlight =>
+              (
+                chapter: (mode as NewNoteMode).chapterIndex,
+                start: startCharOffset,
+                end: endCharOffset,
+              ),
+            _ => null,
+          };
           result = await api.createAnnotation(
             widget.bookId,
             CreateAnnotationRequest(
@@ -240,6 +268,9 @@ class _AnnotationComposerSheetState
               highlightedText: _isHighlight ? quote : null,
               noteText: note,
               pageNumber: page,
+              chapterIndex: spot?.chapter,
+              startCharOffset: spot?.start,
+              endCharOffset: spot?.end,
               chapterLabel: _clean(_chapter),
               color: _isHighlight ? _color : null,
               tags: _parsedTags,

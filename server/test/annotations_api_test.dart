@@ -221,6 +221,38 @@ void main() {
     expect(bad.status, 422);
   });
 
+  test('a note on a spot in the book keeps its place', () async {
+    final book = await createBook('The Valley Mill');
+    await linkGutenberg(book.id);
+    final text = await fullTextOf(book.id);
+    final start = text.indexOf('the miller was her long-lost father');
+    expect(start, greaterThan(0));
+
+    // A note on an EPUB page, which has no printed page number.
+    final n = await createAnnotation(book.id, {
+      'kind': 'note',
+      'noteText': 'The reveal happens on this page',
+      'chapterIndex': 2,
+      'startCharOffset': start,
+      'endCharOffset': start + 30,
+    });
+    expect(n.kind, AnnotationKind.note);
+    expect(n.highlightedText, isNull);
+    expect(n.chapterIndex, 2);
+    expect(n.startCharOffset, start);
+    expect(n.endCharOffset, start + 30);
+
+    // A spot outside the text is not kept, but the note still is.
+    final loose = await createAnnotation(book.id, {
+      'kind': 'note',
+      'noteText': 'Somewhere',
+      'startCharOffset': text.length + 10,
+      'endCharOffset': text.length + 20,
+    });
+    expect(loose.startCharOffset, isNull);
+    expect(loose.endCharOffset, isNull);
+  });
+
   test('physical quotes auto-anchor now and when a copy is linked later', () async {
     final book = await createBook('The Valley Mill');
 
