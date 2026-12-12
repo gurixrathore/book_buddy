@@ -1,3 +1,5 @@
+import 'dart:math' as math;
+
 import 'package:book_buddy_shared/book_buddy_shared.dart';
 import 'package:flutter/material.dart';
 import 'package:flutter_riverpod/flutter_riverpod.dart';
@@ -383,12 +385,15 @@ class _ResumeHeroCard extends StatelessWidget {
     return Container(
       key: const Key('resume_hero_card'),
       decoration: BoxDecoration(
+        // Warm peach deepening toward terracotta at the top left, easing
+        // into soft gold at the bottom right, at a true 45°.
         gradient: LinearGradient(
-          begin: Alignment.topLeft,
-          end: Alignment.bottomRight,
+          transform: const _DiagonalGradient(),
+          stops: const [0, 0.45, 1],
           colors: [
+            Color.lerp(scheme.primaryContainer, scheme.primary, 0.14)!,
             scheme.primaryContainer,
-            scheme.secondaryContainer.withValues(alpha: 0.85),
+            Color.lerp(scheme.primaryContainer, scheme.tertiaryContainer, 0.7)!,
           ],
         ),
         borderRadius: BorderRadius.circular(20),
@@ -555,6 +560,24 @@ class _ResumeHeroCard extends StatelessWidget {
       ReadingStatus.paused => 'ON SHELF',
       ReadingStatus.finished => 'FINISHED',
     };
+  }
+}
+
+/// Turns a left-to-right gradient into a 45° one that still runs from the
+/// top-left corner to the bottom-right corner. A plain topLeft→bottomRight
+/// gradient on a wide card is nearly horizontal.
+class _DiagonalGradient extends GradientTransform {
+  const _DiagonalGradient();
+
+  @override
+  Matrix4 transform(Rect bounds, {TextDirection? textDirection}) {
+    final c = bounds.center;
+    // At 45° the corners are (width + height) / √2 apart along the gradient.
+    final scale = (bounds.width + bounds.height) / (math.sqrt2 * bounds.width);
+    return Matrix4.translationValues(c.dx, c.dy, 0)
+      ..rotateZ(math.pi / 4)
+      ..scaleByDouble(scale, scale, 1, 1)
+      ..translateByDouble(-c.dx, -c.dy, 0, 1);
   }
 }
 
