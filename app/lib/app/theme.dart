@@ -10,26 +10,30 @@ class BookBuddyTheme {
   static const Color _walnutDark = Color(0xFF181411);
   static const Color _walnutSurface = Color(0xFF241E1A);
 
-  static ThemeData light() {
+  static ThemeData light({
+    Color seed = _terracotta,
+    Color background = _parchment,
+    Color card = _warmCard,
+  }) {
     final colorScheme = ColorScheme.fromSeed(
-      seedColor: _terracotta,
+      seedColor: seed,
       brightness: Brightness.light,
-      surface: _parchment,
+      surface: background,
     );
 
     return ThemeData(
       useMaterial3: true,
       colorScheme: colorScheme,
-      scaffoldBackgroundColor: _parchment,
-      appBarTheme: const AppBarTheme(
-        backgroundColor: _parchment,
+      scaffoldBackgroundColor: background,
+      appBarTheme: AppBarTheme(
+        backgroundColor: background,
         foregroundColor: _espresso,
         elevation: 0,
         scrolledUnderElevation: 0,
         centerTitle: false,
       ),
       cardTheme: CardThemeData(
-        color: _warmCard,
+        color: card,
         elevation: 0,
         shape: RoundedRectangleBorder(
           borderRadius: BorderRadius.circular(16),
@@ -39,25 +43,29 @@ class BookBuddyTheme {
     );
   }
 
-  static ThemeData dark() {
+  static ThemeData dark({
+    Color seed = _terracotta,
+    Color background = _walnutDark,
+    Color card = _walnutSurface,
+  }) {
     final colorScheme = ColorScheme.fromSeed(
-      seedColor: _terracotta,
+      seedColor: seed,
       brightness: Brightness.dark,
-      surface: _walnutDark,
+      surface: background,
     );
 
     return ThemeData(
       useMaterial3: true,
       colorScheme: colorScheme,
-      scaffoldBackgroundColor: _walnutDark,
-      appBarTheme: const AppBarTheme(
-        backgroundColor: _walnutDark,
+      scaffoldBackgroundColor: background,
+      appBarTheme: AppBarTheme(
+        backgroundColor: background,
         elevation: 0,
         scrolledUnderElevation: 0,
         centerTitle: false,
       ),
       cardTheme: CardThemeData(
-        color: _walnutSurface,
+        color: card,
         elevation: 0,
         shape: RoundedRectangleBorder(
           borderRadius: BorderRadius.circular(16),

@@ -8,6 +8,7 @@ import '../../core/api_client.dart';
 import '../../core/keyboard_shortcuts.dart';
 import '../../core/selected_book.dart';
 import '../../core/widgets/error_state.dart';
+import '../../app/appearance.dart';
 import '../../app/book_pages.dart';
 import '../reading_hub/reading_hub_screen.dart';
 import 'widgets/book_cover_artwork.dart';
@@ -193,13 +194,24 @@ class _BookshelfScreenState extends ConsumerState<BookshelfScreen> {
                 ),
             ],
           ),
+          // Beside an open book there's room for it; on phones it's in the
+          // menu.
+          if (!compact || besideBook)
+            IconButton(
+              key: const Key('appearance_button'),
+              tooltip: 'Appearance',
+              icon: const Icon(Icons.palette_outlined),
+              onPressed: () => showAppearanceSheet(context),
+            ),
           if (compact)
             PopupMenuButton<String>(
               key: const Key('shelf_more_menu'),
               tooltip: 'More',
-              onSelected: (route) => context.push(route),
-              itemBuilder: (context) => const [
-                PopupMenuItem(
+              onSelected: (route) => route == 'appearance'
+                  ? showAppearanceSheet(context)
+                  : context.push(route),
+              itemBuilder: (context) => [
+                const PopupMenuItem(
                   value: '/add-book?tab=scan',
                   child: ListTile(
                     leading: Icon(Icons.qr_code_scanner_rounded),
@@ -207,7 +219,16 @@ class _BookshelfScreenState extends ConsumerState<BookshelfScreen> {
                     contentPadding: EdgeInsets.zero,
                   ),
                 ),
-                PopupMenuItem(
+                if (!besideBook)
+                  const PopupMenuItem(
+                    value: 'appearance',
+                    child: ListTile(
+                      leading: Icon(Icons.palette_outlined),
+                      title: Text('Appearance'),
+                      contentPadding: EdgeInsets.zero,
+                    ),
+                  ),
+                const PopupMenuItem(
                   value: '/settings',
                   child: ListTile(
                     leading: Icon(Icons.tune_rounded),
