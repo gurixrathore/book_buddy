@@ -148,6 +148,16 @@ abstract interface class BookBuddyApiClient {
     bool refresh = false,
   });
 
+  /// Names and ideas looked up in a book, newest first.
+  Future<List<GlossaryEntry>> listGlossary(String bookId);
+
+  /// "Who is this again?" about [term], from the text before the bookmark.
+  Future<GlossaryEntry> lookupGlossary(
+    String bookId,
+    String term, {
+    bool refresh = false,
+  });
+
   // Retention trivia (Milestone 7)
   /// Past quizzes for a book, newest first, without questions.
   Future<List<TriviaSession>> listTrivia(String bookId);
@@ -376,6 +386,13 @@ final triviaHistoryProvider =
     FutureProvider.family<List<TriviaSession>, String>((ref, bookId) {
       return ref.watch(apiClientProvider).listTrivia(bookId);
     });
+
+final glossaryProvider = FutureProvider.family<List<GlossaryEntry>, String>((
+  ref,
+  bookId,
+) {
+  return ref.watch(apiClientProvider).listGlossary(bookId);
+});
 
 final bookmarkHistoryProvider =
     FutureProvider.family<List<Bookmark>, String>((ref, bookId) {
@@ -827,6 +844,30 @@ class DioBookBuddyApiClient implements BookBuddyApiClient {
       options: Options(receiveTimeout: const Duration(minutes: 6)),
     );
     return Summary.fromJson(res.data!['summary'] as Map<String, dynamic>);
+  }
+
+  @override
+  Future<List<GlossaryEntry>> listGlossary(String bookId) async {
+    final res = await _dio.get<Map<String, dynamic>>(
+      '/api/books/$bookId/glossary',
+    );
+    return (res.data!['entries'] as List<dynamic>)
+        .map((e) => GlossaryEntry.fromJson(e as Map<String, dynamic>))
+        .toList();
+  }
+
+  @override
+  Future<GlossaryEntry> lookupGlossary(
+    String bookId,
+    String term, {
+    bool refresh = false,
+  }) async {
+    final res = await _dio.post<Map<String, dynamic>>(
+      '/api/books/$bookId/glossary',
+      data: {'term': term, 'refresh': refresh},
+      options: Options(receiveTimeout: const Duration(minutes: 2)),
+    );
+    return GlossaryEntry.fromJson(res.data!['entry'] as Map<String, dynamic>);
   }
 
   @override

@@ -8,6 +8,7 @@ import 'package:pdfrx/pdfrx.dart';
 import '../../app/book_pages.dart';
 import '../../core/api_client.dart';
 import '../../core/widgets/error_state.dart';
+import '../glossary/glossary_sheet.dart';
 import '../notebook/annotation_composer_sheet.dart';
 import '../notebook/annotation_style.dart';
 import '../notebook/annotation_threads_sheet.dart';
@@ -255,8 +256,7 @@ class _OriginalBookScreenState extends ConsumerState<_PdfBookScreen> {
       items.clear();
       return;
     }
-    items.insert(
-      0,
+    items.insertAll(0, [
       ContextMenuButtonItem(
         label: 'Highlight',
         onPressed: () {
@@ -264,7 +264,20 @@ class _OriginalBookScreenState extends ConsumerState<_PdfBookScreen> {
           _highlightSelection(selection);
         },
       ),
-    );
+      ContextMenuButtonItem(
+        label: 'Who is this?',
+        onPressed: () async {
+          params.dismissContextMenu();
+          final text = await selection.getSelectedText();
+          if (!mounted) return;
+          await showGlossarySheet(
+            context,
+            bookId: widget.bookId,
+            term: isGlossaryTerm(text) ? text : null,
+          );
+        },
+      ),
+    ]);
   }
 
   Future<void> _highlightSelection(PdfTextSelectionDelegate selection) async {

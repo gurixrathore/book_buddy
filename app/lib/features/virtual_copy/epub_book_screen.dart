@@ -11,6 +11,7 @@ import 'package:flutter_riverpod/flutter_riverpod.dart';
 import '../../app/book_pages.dart';
 import '../../core/api_client.dart';
 import '../../core/widgets/error_state.dart';
+import '../glossary/glossary_sheet.dart';
 import '../notebook/annotation_composer_sheet.dart';
 import '../notebook/annotation_style.dart';
 import '../notebook/annotation_threads_sheet.dart';
@@ -127,6 +128,14 @@ class _EpubBookScreenState extends ConsumerState<EpubBookScreen> {
         totalChars: overview.chapters.lastOrNull?.endCharOffset ?? 0,
         totalPages: _totalPages,
       );
+
+  /// Asks the glossary about the selected [text].
+  Future<void> _whoIsThis(String text) async {
+    _controller.clearSelection();
+    if (!mounted) return;
+    setState(() => _selection = null);
+    await showGlossarySheet(context, bookId: widget.bookId, term: text);
+  }
 
   /// Moves the bookmark to the end of the page on screen.
   Future<void> _bookmarkPage(VirtualCopyOverview overview) async {
@@ -814,6 +823,9 @@ class _EpubBookScreenState extends ConsumerState<EpubBookScreen> {
                       _HighlightButton(
                         selection: selection.rect,
                         onPressed: () => _highlightSelection(overview),
+                        onWhoIsThis: isGlossaryTerm(selection.text)
+                            ? () => _whoIsThis(selection.text)
+                            : null,
                       ),
                     if (locked)
                       const Positioned.fill(
@@ -844,10 +856,17 @@ class _EpubBookScreenState extends ConsumerState<EpubBookScreen> {
 /// The Highlight button shown under (or, near the bottom, over) the
 /// selected text.
 class _HighlightButton extends StatelessWidget {
-  const _HighlightButton({required this.selection, required this.onPressed});
+  const _HighlightButton({
+    required this.selection,
+    required this.onPressed,
+    this.onWhoIsThis,
+  });
 
   final Rect selection;
   final VoidCallback onPressed;
+
+  /// Offered for short selections (a name or idea).
+  final VoidCallback? onWhoIsThis;
 
   @override
   Widget build(BuildContext context) {
@@ -855,7 +874,7 @@ class _HighlightButton extends StatelessWidget {
       child: LayoutBuilder(
         builder: (context, box) {
           const height = 40.0;
-          const width = 132.0;
+          final width = onWhoIsThis == null ? 132.0 : 280.0;
           final below = selection.bottom + 8;
           final top = below + height <= box.maxHeight
               ? below
@@ -869,11 +888,25 @@ class _HighlightButton extends StatelessWidget {
               Positioned(
                 left: left,
                 top: top,
-                child: FilledButton.icon(
-                  key: const Key('epub_highlight_selection'),
-                  onPressed: onPressed,
-                  icon: const Icon(Icons.border_color_rounded, size: 18),
-                  label: const Text('Highlight'),
+                child: Row(
+                  mainAxisSize: MainAxisSize.min,
+                  children: [
+                    FilledButton.icon(
+                      key: const Key('epub_highlight_selection'),
+                      onPressed: onPressed,
+                      icon: const Icon(Icons.border_color_rounded, size: 18),
+                      label: const Text('Highlight'),
+                    ),
+                    if (onWhoIsThis != null) ...[
+                      const SizedBox(width: 8),
+                      FilledButton.tonalIcon(
+                        key: const Key('epub_who_is_this'),
+                        onPressed: onWhoIsThis,
+                        icon: const Icon(Icons.person_search_rounded, size: 18),
+                        label: const Text('Who is this?'),
+                      ),
+                    ],
+                  ],
                 ),
               ),
             ],

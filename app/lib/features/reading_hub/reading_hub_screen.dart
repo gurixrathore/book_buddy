@@ -9,6 +9,7 @@ import '../../core/keyboard_shortcuts.dart';
 import '../../core/selected_book.dart';
 import '../../core/widgets/error_state.dart';
 import '../bookshelf/widgets/book_cover_artwork.dart';
+import '../glossary/glossary_sheet.dart';
 import '../virtual_copy/link_virtual_copy_sheet.dart';
 import 'edit_book_sheet.dart';
 import 'put_back_on_shelf_sheet.dart';
@@ -329,6 +330,8 @@ class _ReadingHubScreenState extends ConsumerState<ReadingHubScreen> {
                     _NotebookCard(bookId: book.id),
                     const SizedBox(height: 8),
                     _SummariesCard(book: book),
+                    const SizedBox(height: 8),
+                    _GlossaryCard(book: book),
                     const SizedBox(height: 12),
                     _QuizCard(book: book),
                     const SizedBox(height: 20),
@@ -826,6 +829,51 @@ class _SummariesCard extends ConsumerWidget {
         ),
         title: const Text(
           'Summaries',
+          style: TextStyle(fontWeight: FontWeight.w700),
+        ),
+        subtitle: Text(subtitle),
+        trailing: const Icon(Icons.chevron_right_rounded),
+      ),
+    );
+  }
+}
+
+class _GlossaryCard extends ConsumerWidget {
+  const _GlossaryCard({required this.book});
+
+  final Book book;
+
+  @override
+  Widget build(BuildContext context, WidgetRef ref) {
+    final scheme = Theme.of(context).colorScheme;
+    final ready = book.hasVirtualCopy && book.currentBookmark != null;
+    final looked = ready
+        ? ref.watch(glossaryProvider(book.id)).valueOrNull ??
+              const <GlossaryEntry>[]
+        : const <GlossaryEntry>[];
+    final subtitle = !book.hasVirtualCopy
+        ? 'Link a virtual copy to look up names and ideas without spoilers.'
+        : book.currentBookmark == null
+        ? 'Save a bookmark, then look up names and ideas without spoilers.'
+        : looked.isEmpty
+        ? 'Look up a name, place or idea, using only what you’ve read.'
+        : 'Looked up: ${looked.take(4).map((e) => e.term).join(', ')}'
+              '${looked.length > 4 ? '…' : ''}';
+
+    return Card(
+      child: ListTile(
+        key: const Key('glossary_card'),
+        onTap: () => showGlossarySheet(context, bookId: book.id),
+        contentPadding: const EdgeInsets.symmetric(horizontal: 16, vertical: 6),
+        leading: CircleAvatar(
+          backgroundColor: scheme.tertiaryContainer,
+          child: Icon(
+            Icons.person_search_rounded,
+            color: scheme.onTertiaryContainer,
+          ),
+        ),
+        title: const Text(
+          'Who is this again?',
           style: TextStyle(fontWeight: FontWeight.w700),
         ),
         subtitle: Text(subtitle),

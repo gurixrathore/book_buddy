@@ -23,6 +23,7 @@ import '../services/ai/ai_provider.dart';
 import '../services/ai/ai_service.dart';
 import '../services/ai/api_key_cipher.dart';
 import '../services/ai/gemini_ai_provider.dart';
+import '../services/ai/glossary_service.dart';
 import '../services/ai/summary_service.dart';
 import '../services/discovery/book_discovery_service.dart';
 import '../services/trivia/trivia_service.dart';
@@ -107,6 +108,13 @@ class ApiRouter {
       annotations: annotations,
       minChars: triviaMinChars ?? 600,
     );
+    glossary = GlossaryService(
+      database: database,
+      ai: ai,
+      books: books,
+      annotations: annotations,
+      summaries: summaries,
+    );
   }
 
   final ServerConfig config;
@@ -125,6 +133,7 @@ class ApiRouter {
   late final AiService ai;
   late final SummaryService summaries;
   late final TriviaService trivia;
+  late final GlossaryService glossary;
   late final IdeaIndexService ideaIndex;
   late final IdeaSearchService ideaSearch;
 
@@ -155,20 +164,14 @@ class ApiRouter {
       )
       ..get('/api/books/<bookId>/free-ebooks', _handleFreeEbooks)
       ..get('/api/books/<bookId>/virtual-copy', _handleGetVirtualCopy)
-      ..get(
-        '/api/books/<bookId>/virtual-copy/file',
-        _handleGetVirtualCopyFile,
-      )
+      ..get('/api/books/<bookId>/virtual-copy/file', _handleGetVirtualCopyFile)
       ..post('/api/books/<bookId>/virtual-copy/url', _handleLinkVirtualUrl)
       ..post(
         '/api/books/<bookId>/virtual-copy/upload',
         _handleUploadVirtualCopy,
       )
       ..delete('/api/books/<bookId>/virtual-copy', _handleDeleteVirtualCopy)
-      ..post(
-        '/api/books/<bookId>/virtual-copy/calibrate',
-        _handleCalibratePdf,
-      )
+      ..post('/api/books/<bookId>/virtual-copy/calibrate', _handleCalibratePdf)
       ..post('/api/books/<bookId>/alignment/nudge', _handleNudgeAlignment)
       ..get(
         '/api/books/<bookId>/chapters/<chapterIndex>',
@@ -195,15 +198,14 @@ class ApiRouter {
       ..get('/api/books/<bookId>/backlinks', _handleBacklinks)
       ..post('/api/references', _handleCreateReference)
       ..delete('/api/references/<referenceId>', _handleDeleteReference)
-      ..post(
-        '/api/references/<referenceId>/promote',
-        _handlePromoteReference,
-      )
+      ..post('/api/references/<referenceId>/promote', _handlePromoteReference)
       ..get('/api/settings/ai', _handleGetAiSettings)
       ..put('/api/settings/ai', _handleUpdateAiSettings)
       ..post('/api/settings/ai/test', _handleTestAi)
       ..get('/api/books/<bookId>/summaries', _handleListSummaries)
       ..post('/api/books/<bookId>/summaries', _handleGenerateSummary)
+      ..get('/api/books/<bookId>/glossary', _handleListGlossary)
+      ..post('/api/books/<bookId>/glossary', _handleLookupGlossary)
       ..get('/api/books/<bookId>/trivia', _handleTriviaHistory)
       ..post('/api/books/<bookId>/trivia', _handleGenerateTrivia)
       ..get('/api/trivia/<sessionId>', _handleGetTrivia)
@@ -251,9 +253,7 @@ class ApiRouter {
       return _jsonOk({'results': const []});
     }
     final results = await discovery.searchBooks(query);
-    return _jsonOk({
-      'results': results.map((r) => r.toJson()).toList(),
-    });
+    return _jsonOk({'results': results.map((r) => r.toJson()).toList()});
   }
 
   Future<Response> _handleDiscoveryIsbn(Request request, String rawIsbn) async {
@@ -288,9 +288,7 @@ class ApiRouter {
       onShelfOnly: onShelfOnly,
       searchQuery: searchQuery,
     );
-    return _jsonOk({
-      'books': items.map((b) => b.toJson()).toList(),
-    });
+    return _jsonOk({'books': items.map((b) => b.toJson()).toList()});
   }
 
   Future<Response> _handleCreateBook(Request request) async {
@@ -333,7 +331,8 @@ class ApiRouter {
     final tenant = TenantContext.of(request);
     final payload = await _readJsonBody(request);
     if (payload['totalPages'] != null &&
-        (payload['totalPages'] is! int || (payload['totalPages'] as int) <= 0)) {
+        (payload['totalPages'] is! int ||
+            (payload['totalPages'] as int) <= 0)) {
       return _jsonError(400, 'totalPages must be a positive integer');
     }
     final updateReq = UpdateBookRequest.fromJson(payload);
@@ -394,9 +393,7 @@ class ApiRouter {
       return _jsonError(404, 'Book not found');
     }
     final items = await bookmarks.listBookmarks(tenant, bookId);
-    return _jsonOk({
-      'bookmarks': items.map((bm) => bm.toJson()).toList(),
-    });
+    return _jsonOk({'bookmarks': items.map((bm) => bm.toJson()).toList()});
   }
 
   Future<Response> _handleSaveBookmark(Request request, String bookId) async {
@@ -435,10 +432,7 @@ class ApiRouter {
     var result = saved;
     if (alignment != null) {
       final history = await bookmarks.listBookmarks(tenant, bookId);
-      result = history.firstWhere(
-        (b) => b.id == saved.id,
-        orElse: () => saved,
-      );
+      result = history.firstWhere((b) => b.id == saved.id, orElse: () => saved);
     }
     return _jsonOk({
       'bookmark': result.toJson(),
@@ -481,9 +475,7 @@ class ApiRouter {
     } on GutendexUnavailableException catch (e) {
       return _jsonError(503, e.message);
     }
-    return _jsonOk({
-      'candidates': candidates.map((c) => c.toJson()).toList(),
-    });
+    return _jsonOk({'candidates': candidates.map((c) => c.toJson()).toList()});
   }
 
   Future<Response> _handleGetVirtualCopy(Request request, String bookId) async {
@@ -767,7 +759,10 @@ class ApiRouter {
   // Annotations, references & backlinks
   // ---------------------------------------------------------------------------
 
-  Future<Response> _handleListAnnotations(Request request, String bookId) async {
+  Future<Response> _handleListAnnotations(
+    Request request,
+    String bookId,
+  ) async {
     if (!_isValidUuid(bookId)) return _jsonError(400, 'Invalid book ID');
     final params = request.url.queryParameters;
     final items = await annotations.listForBook(
@@ -781,7 +776,10 @@ class ApiRouter {
     return _jsonOk({'annotations': items.map((a) => a.toJson()).toList()});
   }
 
-  Future<Response> _handleCreateAnnotation(Request request, String bookId) async {
+  Future<Response> _handleCreateAnnotation(
+    Request request,
+    String bookId,
+  ) async {
     if (!_isValidUuid(bookId)) return _jsonError(400, 'Invalid book ID');
     final payload = await _readJsonBody(request);
     final parentId = payload['parentAnnotationId'] as String?;
@@ -921,7 +919,10 @@ class ApiRouter {
 
   Future<Response> _handleBacklinks(Request request, String bookId) async {
     if (!_isValidUuid(bookId)) return _jsonError(400, 'Invalid book ID');
-    final links = await annotations.backlinks(TenantContext.of(request), bookId);
+    final links = await annotations.backlinks(
+      TenantContext.of(request),
+      bookId,
+    );
     if (links == null) return _jsonError(404, 'Book not found');
     return _jsonOk({'backlinks': links.map((b) => b.toJson()).toList()});
   }
@@ -1091,6 +1092,39 @@ class ApiRouter {
     }
   }
 
+  Future<Response> _handleListGlossary(Request request, String bookId) async {
+    if (!_isValidUuid(bookId)) return _jsonError(400, 'Invalid book ID');
+    final items = await glossary.list(TenantContext.of(request), bookId);
+    if (items == null) return _jsonError(404, 'Book not found');
+    return _jsonOk({'entries': items.map((x) => x.toJson()).toList()});
+  }
+
+  Future<Response> _handleLookupGlossary(Request request, String bookId) async {
+    if (!_isValidUuid(bookId)) return _jsonError(400, 'Invalid book ID');
+    final payload = await _readJsonBody(request);
+    final term = payload['term'];
+    if (term is! String || term.trim().isEmpty) {
+      return _jsonError(400, 'term must be a non-empty string');
+    }
+    try {
+      final entry = await glossary.lookup(
+        TenantContext.of(request),
+        bookId,
+        term,
+        refresh: payload['refresh'] == true,
+      );
+      return _jsonOk({
+        'entry': entry.toJson(),
+      }, statusCode: entry.fromCache ? 200 : 201);
+    } on SummaryUnavailableException catch (e) {
+      if (e.code == 'not_found') return _jsonError(404, e.message);
+      if (e.code == 'bad_term') return _jsonError(400, e.message, code: e.code);
+      return _jsonError(409, e.message, code: e.code);
+    } on AiProviderException catch (e) {
+      return _jsonError(e.httpStatus, e.message, code: 'ai_${e.kind.name}');
+    }
+  }
+
   // ---------------------------------------------------------------------------
   // Retention trivia
   // ---------------------------------------------------------------------------
@@ -1126,17 +1160,25 @@ class ApiRouter {
 
   Future<Response> _handleGetTrivia(Request request, String sessionId) async {
     if (!_isValidUuid(sessionId)) return _jsonError(400, 'Invalid quiz ID');
-    final session = await trivia.getSession(TenantContext.of(request), sessionId);
+    final session = await trivia.getSession(
+      TenantContext.of(request),
+      sessionId,
+    );
     if (session == null) return _jsonError(404, 'Quiz not found');
     return _jsonOk({'session': session.toJson()});
   }
 
-  Future<Response> _handleAnswerTrivia(Request request, String sessionId) async {
+  Future<Response> _handleAnswerTrivia(
+    Request request,
+    String sessionId,
+  ) async {
     if (!_isValidUuid(sessionId)) return _jsonError(400, 'Invalid quiz ID');
     final payload = await _readJsonBody(request);
     final questionId = payload['questionId'];
     final selected = payload['selectedOptionIndex'];
-    if (questionId is! String || !_isValidUuid(questionId) || selected is! int) {
+    if (questionId is! String ||
+        !_isValidUuid(questionId) ||
+        selected is! int) {
       return _jsonError(400, 'questionId and selectedOptionIndex are required');
     }
     final session = await trivia.answer(
@@ -1169,10 +1211,7 @@ class ApiRouter {
     throw const FormatException('Expected a JSON object body');
   }
 
-  static Response _jsonOk(
-    Map<String, dynamic> body, {
-    int statusCode = 200,
-  }) {
+  static Response _jsonOk(Map<String, dynamic> body, {int statusCode = 200}) {
     return Response(
       statusCode,
       headers: const {'content-type': 'application/json; charset=utf-8'},

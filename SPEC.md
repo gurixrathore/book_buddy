@@ -134,6 +134,13 @@ Available whenever a virtual copy is linked and progress > 0:
 4. **Spoiler Safety:** By default a passage only counts if it ends before the book's current bookmark (finished books count as read). Strong matches past the bookmark are only counted (*"3 strong matches are past your bookmarks"*); their text is never sent to the app unless the reader taps **Show them** and confirms. Each new search starts spoiler-safe again. Descriptions and the reader's own notes are always searched.
 5. **Indexing & Fallbacks:** The reader's first idea search opts the shelf in; from then on it is indexed in the background (see §6 and §7.1) and the results show progress while it runs, then search again when it finishes. Without an API key, or while the model is unavailable, results match the reader's words only, with a note saying so.
 
+### 3.11 Who Is This Again? (Spoiler-Free Glossary)
+> *"Who was Orla again? I don't want to flip back, and searching online would spoil the ending."*
+1. **Asking:** Select a name or idea (up to 80 characters) in the chapter text, the PDF pages or the EPUB pages and choose **Who is this?**, or open **Who is this again?** on the book's page and type it.
+2. **Spoiler Safety:** The answer is built only from the text before the current bookmark (the same cut-off as summaries). The server finds where the term comes up there (whole words, any case; a name of several words with no mentions falls back to its surname) and sends the model only short passages around those mentions — the first few, the latest few and some in between — plus the reader's own notes that mention it. A term that doesn't come up before the bookmark is answered with *"doesn't come up before your bookmark"* without asking the model.
+3. **Answer:** A short Markdown answer (who or what it is, then what has happened with it so far), how often it comes up and the chapter it first appears in.
+4. **Reuse:** Answers are kept per term and bookmark position, so asking again costs nothing. Earlier lookups are listed in the sheet and on the book's page; once the bookmark moves on they are marked and can be asked again with the newer text.
+
 ---
 
 ## 4. PostgreSQL Data Model (Multi-Tenant & `pgvector`-Ready)
@@ -247,7 +254,8 @@ Initial migrations run `CREATE EXTENSION IF NOT EXISTS "pgcrypto";` and `CREATE 
 - **`summaries`:** `id UUID PK`, `user_id UUID NOT NULL REFERENCES users(id)`, `book_id UUID REFERENCES books(id)`, `bookmark_id UUID REFERENCES bookmarks(id)`, `scope TEXT` (`current_chapter` \| `up_to_bookmark` \| `session_delta`), `max_char_offset INTEGER`, `content_markdown TEXT`, `model_id TEXT`, `created_at TIMESTAMPTZ`.
 - **`trivia_sessions`:** `id UUID PK`, `user_id UUID NOT NULL REFERENCES users(id)`, `book_id UUID REFERENCES books(id)`, `bookmark_id UUID REFERENCES bookmarks(id)`, `mode TEXT` (`pre_shelf` \| `pre_resume`), `start_char_offset INTEGER`, `end_char_offset INTEGER`, `total_questions INTEGER`, `correct_count INTEGER`, `completed_at TIMESTAMPTZ`, `created_at TIMESTAMPTZ`.
 - **`trivia_questions`:** `id UUID PK`, `session_id UUID REFERENCES trivia_sessions(id) ON DELETE CASCADE`, `question_order INTEGER`, `question_text TEXT`, `options JSONB`, `correct_option_index INTEGER`, `selected_option_index INTEGER`, `explanation TEXT`, `chapter_label TEXT`.
-- **`ai_usage_events` (Metering Seam for Future Subscriptions):** `id UUID PK`, `user_id UUID NOT NULL REFERENCES users(id)`, `feature TEXT` (`summary` \| `trivia` \| `embedding` \| `idea_search`), `provider_id TEXT`, `model_id TEXT`, `prompt_tokens INTEGER`, `completion_tokens INTEGER`, `used_byok BOOLEAN DEFAULT false`, `created_at TIMESTAMPTZ`.
+- **`glossary_entries`:** `id UUID PK`, `user_id UUID NOT NULL REFERENCES users(id)`, `book_id UUID REFERENCES books(id)`, `term TEXT`, `term_key TEXT` (lower case, single spaces), `max_char_offset INTEGER` (the bookmark it was built at), `mention_count INTEGER`, `first_char_offset INTEGER`, `first_chapter_index INTEGER`, `first_chapter_title TEXT`, `content_markdown TEXT`, `model_id TEXT`, `created_at TIMESTAMPTZ`.
+- **`ai_usage_events` (Metering Seam for Future Subscriptions):** `id UUID PK`, `user_id UUID NOT NULL REFERENCES users(id)`, `feature TEXT` (`summary` \| `trivia` \| `embedding` \| `idea_search` \| `glossary`), `provider_id TEXT`, `model_id TEXT`, `prompt_tokens INTEGER`, `completion_tokens INTEGER`, `used_byok BOOLEAN DEFAULT false`, `created_at TIMESTAMPTZ`.
 
 ### `knowledge_embeddings` & `knowledge_index_state` (Search the Shelf by Idea)
 - **`user_settings.idea_search_started_at`** `TIMESTAMPTZ`: when the reader first searched by idea (NULL: never). Background indexing only runs for readers who have.
@@ -268,6 +276,7 @@ Initial migrations run `CREATE EXTENSION IF NOT EXISTS "pgcrypto";` and `CREATE 
 - `GET/POST/PATCH/DELETE /api/books/:id/annotations` & `GET /api/annotations/search?q=...` — Highlights, layered notes, tags, and cross-shelf full-text search.
 - `POST/DELETE /api/references` & `GET /api/books/:id/backlinks` — Cross-book references, external book promotion to shelf, and backlinks.
 - `POST/GET /api/books/:id/summaries` — Spoiler-safe chapter, rollup, and session-delta summaries.
+- `POST/GET /api/books/:id/glossary` — "Who is this again?" about a name or idea, from the text before the bookmark; `GET` lists earlier lookups (§3.11).
 - `POST /api/books/:id/trivia/generate` & `PATCH /api/trivia-sessions/:sessionId` — Cool-Down & Warm-Up quiz generation and score persistence.
 - `GET/PUT /api/settings/ai` — Inspect/configure active `AiProvider`, model ID, and API key status.
 - `GET /api/search/ideas?q=...&includeUnread=true` — Search the shelf by idea: books ranked by meaning + words, each with its best passages, notes or description; passages past the bookmark are only counted unless `includeUnread=true`.
@@ -348,7 +357,7 @@ Because every table, repository method, storage directory, and AI configuration 
 
 ### 7.3 Additional Future Capabilities
 - Cloud deployment profile (hosted API + managed Postgres with user auth for remote mobile access outside home Wi-Fi).
-- Built-in lightweight EPUB/PDF reader view that auto-updates bookmarks while reading inside the app.
+- Built-in lightweight EPUB/PDF reader view that auto-updates bookmarks while reading inside the app. — *Mostly shipped:* the original pages of PDFs and EPUBs have **Bookmark this page** (saving the exact spot in the text) and offer to move the bookmark when leaving a page past it.
 - Spaced-repetition flashcard deck across finished books ("Remember key ideas 30/90 days later").
-- Character & concept glossary auto-built strictly up to the current bookmark ("Who is this character again, without spoilers?").
+- Character & concept glossary auto-built strictly up to the current bookmark ("Who is this character again, without spoilers?"). — *Shipped as lookups (§3.11):* answers are built on demand for the names and ideas the reader asks about, not as a full list up front.
 - Voice recap mode (audio summary before a commute).
