@@ -136,6 +136,27 @@ class ChapterAlignment {
     return n;
   }
 
+  /// The stored text's characters [start]..[end] showing rendered indexes
+  /// [from]..[to], from the first to the last letter or digit found in
+  /// both, and how many were found; null if none were.
+  ({int start, int end, int matches})? storedRangeFor(int from, int to) {
+    int? first;
+    int? last;
+    var matches = 0;
+    for (var i = from < 0 ? 0 : from; i < to && i < rendered.length; i++) {
+      if (!_matched[i]) continue;
+      matches++;
+      first ??= i;
+      last = i;
+    }
+    if (first == null || last == null) return null;
+    return (
+      start: stored.charAtIndex(_storedAt[first]),
+      end: stored.charAtIndex(_storedAt[last]) + 1,
+      matches: matches,
+    );
+  }
+
   /// [a] lined up with [b]: for each index of [a] (and its end) the index
   /// in [b] of the same character, or of the next one both have, and
   /// whether the two were paired.

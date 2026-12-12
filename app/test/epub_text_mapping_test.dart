@@ -75,4 +75,35 @@ void main() {
       expect(back, i, reason: 'rendered index $i');
     }
   });
+
+  test('a selected range maps to the same words in the stored text', () {
+    // "1. Queries Keys" selected: the stored list number is left out at the
+    // start, and the range ends on the last word selected.
+    final from = rendered.indexOf('queries');
+    final to = from + 'querieskeys'.length;
+    final range = chapter.storedRangeFor(from, to)!;
+    expect(stored.substring(range.start, range.end), 'Queries\n2. Keys');
+    expect(range.matches, 'querieskeys'.length);
+
+    final p12 = rendered.indexOf('paragraph12');
+    final words = chapter.storedRangeFor(
+      p12,
+      p12 + 'paragraph12explains'.length,
+    )!;
+    expect(stored.substring(words.start, words.end), 'Paragraph 12 explains');
+
+    // A stored range drawn back on the page covers the same letters.
+    final s = stored.indexOf('Paragraph 12 explains');
+    expect(chapter.renderedForChar(s), p12);
+    expect(
+      chapter.renderedForChar(s + 'Paragraph 12 explains'.length),
+      p12 + 'paragraph12explains'.length,
+    );
+
+    // Nothing in common: no range.
+    expect(
+      chapter.storedRangeFor(rendered.length, rendered.length + 4),
+      isNull,
+    );
+  });
 }

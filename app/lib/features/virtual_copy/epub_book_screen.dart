@@ -1,6 +1,7 @@
 import 'dart:async';
 
 import 'package:book_buddy_shared/book_buddy_shared.dart';
+import 'package:flutter/foundation.dart';
 import 'package:flutter/gestures.dart';
 import 'package:flutter/material.dart';
 import 'package:flutter/services.dart';
@@ -10,12 +11,17 @@ import 'package:flutter_riverpod/flutter_riverpod.dart';
 import '../../app/book_pages.dart';
 import '../../core/api_client.dart';
 import '../../core/widgets/error_state.dart';
+import '../notebook/annotation_composer_sheet.dart';
+import '../notebook/annotation_style.dart';
+import '../notebook/annotation_threads_sheet.dart';
 import 'epub_page_script.dart';
 import 'epub_text_mapping.dart';
 import 'original_book_common.dart';
 
 /// An EPUB as its publisher styled it, one page at a time, with pages past
-/// the reader's bookmark covered until they choose to read ahead.
+/// the reader's bookmark covered until they choose to read ahead. Selected
+/// text can be highlighted, saved highlights are drawn on the page, and the
+/// page's notes are a tap away.
 class EpubBookScreen extends ConsumerStatefulWidget {
   const EpubBookScreen({
     super.key,
@@ -68,17 +74,77 @@ class _EpubBookScreenState extends ConsumerState<EpubBookScreen> {
   /// Lined-up text of chapters already looked at, by chapter index.
   final _alignments = <int, Future<ChapterAlignment>>{};
 
+  /// The stored text of chapters already looked at, by chapter index.
+  final _slices = <int, ChapterContentSlice>{};
+
+  /// The text selected on the page, where it is, and where it sits in the
+  /// view (for the Highlight button).
+  ({String cfi, String text, Rect rect})? _selection;
+
+  /// Highlights drawn on the pages: the CFI range of each, by a key that
+  /// changes when the highlight does, and the highlight each range shows.
+  final _drawn = <String, String>{};
+  final _markOwners = <String, String>{};
+  int _markRuns = 0;
+
+  /// The last spot the bookmark allows (book-wide character).
+  int _limit = 0;
+
   /// The page on screen: its chapter and where it starts (book-wide).
   VirtualChapter? _chapter;
   int? _pageChar;
+  int? _pageEndChar;
   int? _chapterPage;
   int? _chapterPages;
   int _relocations = 0;
   DateTime _lastWheelTurn = DateTime(0);
   final _focus = FocusNode();
 
+  /// On macOS the viewer doesn't report selections, so they are asked for.
+  Timer? _selectionPoll;
+  bool _polling = false;
+
+  void _startSelectionPoll() {
+    if (defaultTargetPlatform != TargetPlatform.macOS) return;
+    _selectionPoll ??= Timer.periodic(
+      const Duration(milliseconds: 400),
+      (_) => _pollSelection(),
+    );
+  }
+
+  Future<void> _pollSelection() async {
+    if (_polling || !_positioned || !mounted) return;
+    _polling = true;
+    try {
+      final at = await _call('bbSelection');
+      if (!mounted) return;
+      if (at is Map) {
+        final cfi = at['cfi'] as String;
+        if (_selection?.cfi != cfi) {
+          _onSelection(
+            at['text'] as String,
+            cfi,
+            Rect.fromLTWH(
+              (at['left'] as num).toDouble(),
+              (at['top'] as num).toDouble(),
+              (at['width'] as num).toDouble(),
+              (at['height'] as num).toDouble(),
+            ),
+          );
+        }
+      } else {
+        _clearSelection();
+      }
+    } catch (_) {
+      // Asked again shortly.
+    } finally {
+      _polling = false;
+    }
+  }
+
   @override
   void dispose() {
+    _selectionPoll?.cancel();
     _focus.dispose();
     super.dispose();
   }
@@ -113,6 +179,10 @@ class _EpubBookScreenState extends ConsumerState<EpubBookScreen> {
     }
   }
 
+  /// A number from the viewer's page: on macOS every number comes back as
+  /// a double.
+  static int _int(Object? value) => (value as num).toInt();
+
   Future<dynamic> _call(String name, [List<dynamic> args = const []]) =>
       _controller.webViewController!
           .callAsync(name, args)
@@ -129,6 +199,7 @@ class _EpubBookScreenState extends ConsumerState<EpubBookScreen> {
             readAhead: true,
           )).future,
         );
+        _slices[chapter.chapterIndex] = slice;
         final rendered = await _call('bbChapterKey', [
           _spineOf[chapter.chapterIndex],
         ]);
@@ -150,7 +221,7 @@ class _EpubBookScreenState extends ConsumerState<EpubBookScreen> {
         for (final item in spine) {
           final url = item['url'] as String;
           if (url == path || url.endsWith('/$path')) {
-            _spineOf[ch.chapterIndex] = item['index'] as int;
+            _spineOf[ch.chapterIndex] = _int(item['index']);
             break;
           }
         }
@@ -163,7 +234,9 @@ class _EpubBookScreenState extends ConsumerState<EpubBookScreen> {
       // Stays at the book's first page.
     }
     if (mounted) setState(() => _positioned = true);
+    _startSelectionPoll();
     await _updatePosition(overview);
+    await _refreshMarks(overview);
   }
 
   /// Shows the page holding book-wide character [charOffset].
@@ -189,7 +262,7 @@ class _EpubBookScreenState extends ConsumerState<EpubBookScreen> {
     try {
       final at = await _call('bbPageStart');
       if (at is! Map || token != _relocations) return;
-      final spineIndex = at['index'] as int;
+      final spineIndex = _int(at['index']);
       final chapterIndex = _spineOf.entries
           .where((e) => e.value == spineIndex)
           .firstOrNull
@@ -207,14 +280,219 @@ class _EpubBookScreenState extends ConsumerState<EpubBookScreen> {
         _chapter = chapter;
         _pageChar =
             chapter.startCharOffset +
-            alignment.charForRendered(at['keyIndex'] as int);
+            alignment.charForRendered(_int(at['keyIndex']));
+        final end = at['endKeyIndex'];
+        _pageEndChar = end is num
+            ? chapter.startCharOffset + alignment.charForRendered(end.toInt())
+            : null;
       });
     } catch (_) {
       // Keeps the last known spot.
     }
   }
 
+  /// Draws the reader's highlights in chapters this book shows, and takes
+  /// away ones deleted or changed.
+  Future<void> _refreshMarks(VirtualCopyOverview overview) async {
+    if (!_positioned) return;
+    final run = ++_markRuns;
+    final annotations =
+        ref.read(annotationsProvider(widget.bookId)).valueOrNull ??
+        const <Annotation>[];
+    final wanted = <String, Annotation>{
+      for (final a in annotations)
+        if (a.kind == AnnotationKind.highlight &&
+            a.parentAnnotationId == null &&
+            a.startCharOffset != null &&
+            a.endCharOffset != null &&
+            _spineOf.containsKey(a.chapterIndex))
+          '${a.id}|${a.startCharOffset}|${a.endCharOffset}|${a.color?.name}': a,
+    };
+    try {
+      for (final key in _drawn.keys.toList()) {
+        if (wanted.containsKey(key)) continue;
+        final cfi = _drawn.remove(key)!;
+        _markOwners.remove(cfi);
+        await _call('bbUnmark', [cfi]);
+      }
+      for (final MapEntry(:key, value: a) in wanted.entries) {
+        if (_drawn.containsKey(key)) continue;
+        final chapter = overview.chapters
+            .where((c) => c.chapterIndex == a.chapterIndex)
+            .firstOrNull;
+        if (chapter == null) continue;
+        final alignment = await _alignment(chapter);
+        if (run != _markRuns || !mounted) return;
+        final cfi = await _call('bbRangeCfi', [
+          _spineOf[chapter.chapterIndex],
+          alignment.renderedForChar(
+            a.startCharOffset! - chapter.startCharOffset,
+          ),
+          alignment.renderedForChar(a.endCharOffset! - chapter.startCharOffset),
+        ]);
+        if (run != _markRuns || !mounted) return;
+        if (cfi is! String) continue;
+        final color = highlightSwatch(
+          a.color ?? HighlightColor.amber,
+          dark: false,
+        );
+        await _call('bbMark', [cfi, _cssColor(color)]);
+        _drawn[key] = cfi;
+        _markOwners[cfi] = a.id;
+      }
+    } catch (_) {
+      // Tried again when the highlights next change.
+    }
+  }
+
+  static String _cssColor(Color c) {
+    String hex(double v) =>
+        (v * 255).round().clamp(0, 255).toRadixString(16).padLeft(2, '0');
+    return '#${hex(c.r)}${hex(c.g)}${hex(c.b)}';
+  }
+
+  void _onSelection(String text, String cfi, Rect rect) {
+    if (!mounted) return;
+    setState(() => _selection = (cfi: cfi, text: text, rect: rect));
+  }
+
+  void _clearSelection() {
+    if (_selection == null) return;
+    setState(() => _selection = null);
+  }
+
+  static final _closing = RegExp(r'''[.,;:!?)\]'"’”…]''');
+
+  /// Opens the composer for the selected passage, as it is in the stored
+  /// text.
+  Future<void> _highlightSelection(VirtualCopyOverview overview) async {
+    final selection = _selection;
+    if (selection == null) return;
+    void cannot() {
+      if (!mounted) return;
+      ScaffoldMessenger.of(context).showSnackBar(
+        const SnackBar(
+          content: Text(
+            'This passage isn’t in the book’s text, so it can’t be '
+            'highlighted.',
+          ),
+        ),
+      );
+    }
+
+    try {
+      final keys = await _call('bbRangeKeys', [selection.cfi]);
+      if (keys is! Map) return cannot();
+      final spineIndex = _int(keys['index']);
+      final chapter = overview.chapters
+          .where((c) => _spineOf[c.chapterIndex] == spineIndex)
+          .firstOrNull;
+      if (chapter == null) return cannot();
+      final alignment = await _alignment(chapter);
+      final slice = _slices[chapter.chapterIndex];
+      final from = _int(keys['start']);
+      final to = _int(keys['end']);
+      final range = alignment.storedRangeFor(from, to);
+      // Most of what was selected must be in the stored text.
+      if (slice == null || range == null || range.matches * 2 < to - from) {
+        return cannot();
+      }
+      final text = slice.visibleText;
+      var end = range.end;
+      if (_closing.hasMatch(
+        selection.text.trimRight().characters.lastOrNull ?? '',
+      )) {
+        while (end < text.length && _closing.hasMatch(text[end])) {
+          end++;
+        }
+      }
+      final start = chapter.startCharOffset + range.start;
+      if (!_readAhead && start > _limit) return;
+      _controller.clearSelection();
+      _clearSelection();
+      if (!mounted) return;
+      await AnnotationComposerSheet.show(
+        context,
+        bookId: widget.bookId,
+        mode: VirtualHighlightMode(
+          text: text.substring(range.start, end),
+          startCharOffset: start,
+          endCharOffset: chapter.startCharOffset + end,
+          chapterIndex: chapter.chapterIndex,
+        ),
+      );
+    } catch (_) {
+      cannot();
+    }
+  }
+
+  void _onAnnotationClicked(String cfi) {
+    final id = _markOwners[cfi];
+    if (id == null) return;
+    final annotation = ref
+        .read(annotationsProvider(widget.bookId))
+        .valueOrNull
+        ?.where((a) => a.id == id)
+        .firstOrNull;
+    if (annotation != null) _showNotes(only: annotation);
+  }
+
+  /// Highlights and notes on the page on screen (or just [only]), with a
+  /// way to add a note on the page.
+  Future<void> _showNotes({Annotation? only}) async {
+    final chapter = _chapter;
+    final pageStart = _pageChar;
+    final pageEnd = _pageEndChar ?? pageStart;
+    await showAnnotationThreadsSheet(
+      context,
+      bookId: widget.bookId,
+      title: only != null ? 'Highlight' : 'Notes on this page',
+      emptyText:
+          'Select text and choose Highlight, or add a note on this page.',
+      include: (a) {
+        if (only != null) return a.id == only.id;
+        final start = a.startCharOffset;
+        if (start == null || pageStart == null || pageEnd == null) {
+          return false;
+        }
+        final end = a.endCharOffset ?? start + 1;
+        // A note kept on a page covers the page; a passage counts where
+        // it starts, so it is listed once.
+        return a.kind == AnnotationKind.note
+            ? start < pageEnd && end > pageStart
+            : start >= pageStart &&
+                  start < (pageEnd > pageStart ? pageEnd : pageStart + 1);
+      },
+      footer: only != null || chapter == null || pageStart == null
+          ? null
+          : Padding(
+              padding: const EdgeInsets.only(top: 8),
+              child: Align(
+                alignment: Alignment.centerLeft,
+                child: TextButton.icon(
+                  key: const Key('add_page_note'),
+                  icon: const Icon(Icons.note_add_outlined),
+                  label: const Text('Add a note on this page'),
+                  onPressed: () => AnnotationComposerSheet.show(
+                    context,
+                    bookId: widget.bookId,
+                    mode: NewNoteMode(
+                      chapterIndex: chapter.chapterIndex,
+                      chapterLabel: chapter.title,
+                      startCharOffset: pageStart,
+                      endCharOffset: pageEnd != null && pageEnd > pageStart
+                          ? pageEnd
+                          : pageStart + 1,
+                    ),
+                  ),
+                ),
+              ),
+            ),
+    );
+  }
+
   void _onRelocated(VirtualCopyOverview overview, EpubLocation location) {
+    _selection = null;
     setState(() {
       _chapterPage = location.chapterPage;
       _chapterPages = location.chapterTotalPages;
@@ -320,26 +598,35 @@ class _EpubBookScreenState extends ConsumerState<EpubBookScreen> {
     }
     final theme = Theme.of(context);
     final page = _chapterPage;
+    if (overview != null) _limit = spoilerSafeCharLimit(overview);
+    ref.listen(annotationsProvider(widget.bookId), (_, _) {
+      final current = ref.read(virtualCopyProvider(widget.bookId)).valueOrNull;
+      if (current != null) _refreshMarks(current);
+    });
+    final pageLocked = !_readAhead && _pageChar != null && _pageChar! > _limit;
 
     return Scaffold(
       appBar: AppBar(
         title: const Text('Original pages'),
-        bottom: page == null
-            ? null
-            : PreferredSize(
-                preferredSize: const Size.fromHeight(20),
-                child: Padding(
-                  padding: const EdgeInsets.only(bottom: 6),
-                  child: Text(
-                    [
+        // Always there, so the viewer keeps its size when the first page
+        // number arrives: a resize makes epub.js show its last place again,
+        // undoing the jump to the reader's place.
+        bottom: PreferredSize(
+          preferredSize: const Size.fromHeight(20),
+          child: Padding(
+            padding: const EdgeInsets.only(bottom: 6),
+            child: Text(
+              page == null
+                  ? ''
+                  : [
                       if (_chapter != null) _chapter!.title,
                       'page $page of ${_chapterPages ?? '?'}',
                     ].join(' · '),
-                    overflow: TextOverflow.ellipsis,
-                    style: theme.textTheme.labelMedium,
-                  ),
-                ),
-              ),
+              overflow: TextOverflow.ellipsis,
+              style: theme.textTheme.labelMedium,
+            ),
+          ),
+        ),
         actions: [
           // Same order as the chapter text's bar: contents, then the
           // switch to the other view, so neither moves when switching.
@@ -356,6 +643,13 @@ class _EpubBookScreenState extends ConsumerState<EpubBookScreen> {
               tooltip: 'Text view',
               icon: const Icon(Icons.article_outlined),
               onPressed: () => _openTextView(overview),
+            ),
+          if (_bytes != null)
+            IconButton(
+              key: const Key('original_notes'),
+              tooltip: 'Notes on this page',
+              icon: const Icon(Icons.edit_note_rounded),
+              onPressed: _pageChar == null || pageLocked ? null : _showNotes,
             ),
           if (_bytes != null)
             IconButton(
@@ -397,8 +691,8 @@ class _EpubBookScreenState extends ConsumerState<EpubBookScreen> {
           }
           final bytes = _bytes;
           if (bytes == null) return BookDownloadProgress(progress: _progress);
-          final limit = spoilerSafeCharLimit(overview);
-          final locked = !_readAhead && _pageChar != null && _pageChar! > limit;
+          final locked = pageLocked;
+          final selection = locked ? null : _selection;
           return Focus(
             focusNode: _focus,
             autofocus: true,
@@ -420,8 +714,19 @@ class _EpubBookScreenState extends ConsumerState<EpubBookScreen> {
                       onEpubLoaded: () => _onEpubLoaded(overview),
                       onRelocated: (location) =>
                           _onRelocated(overview, location),
+                      onSelection: (text, cfi, rect, _) =>
+                          _onSelection(text, cfi, rect),
+                      onSelectionChanging: _clearSelection,
+                      onDeselection: _clearSelection,
+                      onAnnotationClicked: (cfi, _) =>
+                          _onAnnotationClicked(cfi),
                     ),
                   ),
+                  if (selection != null)
+                    _HighlightButton(
+                      selection: selection.rect,
+                      onPressed: () => _highlightSelection(overview),
+                    ),
                   if (locked)
                     const Positioned.fill(
                       child: IgnorePointer(
@@ -438,6 +743,49 @@ class _EpubBookScreenState extends ConsumerState<EpubBookScreen> {
                 ],
               ),
             ),
+          );
+        },
+      ),
+    );
+  }
+}
+
+/// The Highlight button shown under (or, near the bottom, over) the
+/// selected text.
+class _HighlightButton extends StatelessWidget {
+  const _HighlightButton({required this.selection, required this.onPressed});
+
+  final Rect selection;
+  final VoidCallback onPressed;
+
+  @override
+  Widget build(BuildContext context) {
+    return Positioned.fill(
+      child: LayoutBuilder(
+        builder: (context, box) {
+          const height = 40.0;
+          const width = 132.0;
+          final below = selection.bottom + 8;
+          final top = below + height <= box.maxHeight
+              ? below
+              : (selection.top - height - 8).clamp(0.0, box.maxHeight - height);
+          final left = (selection.center.dx - width / 2).clamp(
+            8.0,
+            (box.maxWidth - width - 8).clamp(8.0, double.infinity),
+          );
+          return Stack(
+            children: [
+              Positioned(
+                left: left,
+                top: top,
+                child: FilledButton.icon(
+                  key: const Key('epub_highlight_selection'),
+                  onPressed: onPressed,
+                  icon: const Icon(Icons.border_color_rounded, size: 18),
+                  label: const Text('Highlight'),
+                ),
+              ),
+            ],
           );
         },
       ),
