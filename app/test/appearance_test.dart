@@ -102,6 +102,35 @@ void main() {
     expect(find.byType(AppearancePicker), findsOneWidget);
   });
 
+  testWidgets('the book page has it when the shelf is hidden or on a phone', (
+    tester,
+  ) async {
+    SharedPreferences.setMockInitialValues({});
+    await launch(tester, const Size(1440, 1000));
+    await tester.tap(
+      find.byKey(const Key('book_card_11111111-1111-4111-8111-111111111111')),
+    );
+    await tester.pumpAndSettle();
+    // Beside the shelf, the shelf bar already has it.
+    expect(find.byKey(const Key('hub_appearance_button')), findsNothing);
+
+    await tester.tap(find.byKey(const Key('toggle_shelf')));
+    await tester.pumpAndSettle();
+    await tester.tap(find.byKey(const Key('hub_appearance_button')));
+    await tester.pumpAndSettle();
+    expect(find.byType(AppearancePicker), findsOneWidget);
+    Navigator.of(tester.element(find.byType(AppearancePicker))).pop();
+    await tester.pumpAndSettle();
+
+    SharedPreferences.setMockInitialValues({});
+    await launch(tester, const Size(400, 860));
+    await tester.tap(
+      find.byKey(const Key('book_card_11111111-1111-4111-8111-111111111111')),
+    );
+    await tester.pumpAndSettle();
+    expect(find.byKey(const Key('hub_appearance_button')), findsOneWidget);
+  });
+
   testWidgets('on a phone it is in the menu, and in Settings', (tester) async {
     SharedPreferences.setMockInitialValues({themePalettePrefsKey: 'plum'});
     await launch(tester, const Size(400, 860));

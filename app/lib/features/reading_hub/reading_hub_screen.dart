@@ -5,6 +5,7 @@ import 'package:flutter/material.dart';
 import 'package:flutter_riverpod/flutter_riverpod.dart';
 import 'package:go_router/go_router.dart';
 
+import '../../app/appearance.dart';
 import '../../app/book_pages.dart';
 import '../../core/api_client.dart';
 import '../../core/keyboard_shortcuts.dart';
@@ -235,6 +236,17 @@ class _ReadingHubScreenState extends ConsumerState<ReadingHubScreen> {
     );
   }
 
+  /// Appearance, unless the shelf beside this page already shows it.
+  Widget? _appearanceButton() {
+    if (_besideShelf && !ref.watch(shelfHiddenProvider)) return null;
+    return IconButton(
+      key: const Key('hub_appearance_button'),
+      tooltip: 'Appearance',
+      icon: const Icon(Icons.palette_outlined),
+      onPressed: () => showAppearanceSheet(context),
+    );
+  }
+
   @override
   Widget build(BuildContext context) {
     final bookAsync = ref.watch(bookDetailProvider(widget.bookId));
@@ -278,6 +290,7 @@ class _ReadingHubScreenState extends ConsumerState<ReadingHubScreen> {
             ),
             actions: [
               ?_shelfToggle(),
+              ?_appearanceButton(),
               IconButton(
                 tooltip: 'Edit Book Details',
                 icon: const Icon(Icons.edit_outlined),
