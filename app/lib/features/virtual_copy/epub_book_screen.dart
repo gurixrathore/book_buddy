@@ -43,6 +43,20 @@ class EpubBookScreen extends ConsumerStatefulWidget {
 int spoilerSafeCharLimit(VirtualCopyOverview overview) =>
     overview.currentAlignment?.resolvedCharOffset ?? 0;
 
+/// The book page (of [totalPages]) holding character [charOffset] of
+/// [totalChars], by its share of the text. Only the very end is the last
+/// page, since saving a bookmark there marks the book finished.
+int bookPageForChar(
+  int charOffset, {
+  required int totalChars,
+  required int? totalPages,
+}) {
+  if (totalPages == null || totalPages <= 1 || totalChars <= 0) return 1;
+  if (charOffset >= totalChars) return totalPages;
+  final page = (charOffset / totalChars * totalPages).ceil();
+  return page.clamp(1, totalPages - 1);
+}
+
 /// The chapter holding book-wide character [charOffset].
 VirtualChapter? chapterForChar(List<VirtualChapter> chapters, int charOffset) {
   VirtualChapter? found;
@@ -94,6 +108,55 @@ class _EpubBookScreenState extends ConsumerState<EpubBookScreen> {
   VirtualChapter? _chapter;
   int? _pageChar;
   int? _pageEndChar;
+
+  /// The book's page count, as of the last build.
+  int? _totalPages;
+
+  /// Set once the reader has been asked about moving the bookmark on
+  /// leaving, so they are asked only once.
+  bool _askedToMove = false;
+
+  /// Where the page on screen ends (the bookmark's spot when saved here).
+  int? get _pageEnd => _pageEndChar ?? _pageChar;
+
+  /// The book page holding character [charOffset], by its share of the
+  /// text.
+  int _bookPageFor(VirtualCopyOverview overview, int charOffset) =>
+      bookPageForChar(
+        charOffset,
+        totalChars: overview.chapters.lastOrNull?.endCharOffset ?? 0,
+        totalPages: _totalPages,
+      );
+
+  /// Moves the bookmark to the end of the page on screen.
+  Future<void> _bookmarkPage(VirtualCopyOverview overview) async {
+    final end = _pageEnd;
+    if (end == null) return;
+    await saveReaderBookmark(
+      context,
+      ref,
+      bookId: widget.bookId,
+      pageNumber: _bookPageFor(overview, end),
+      charOffset: end,
+    );
+  }
+
+  /// On leaving a page past the bookmark, offers to move the bookmark there.
+  Future<void> _onLeave() async {
+    final overview = ref.read(virtualCopyProvider(widget.bookId)).valueOrNull;
+    final end = _pageEnd;
+    if (overview == null || end == null) return;
+    setState(() => _askedToMove = true);
+    final move = await askToMoveBookmark(context, _bookPageFor(overview, end));
+    if (!mounted) return;
+    if (move == null) {
+      setState(() => _askedToMove = false);
+      return;
+    }
+    if (move) await _bookmarkPage(overview);
+    if (mounted) Navigator.of(context).maybePop();
+  }
+
   int? _chapterPage;
   int? _chapterPages;
   int _relocations = 0;
@@ -604,147 +667,175 @@ class _EpubBookScreenState extends ConsumerState<EpubBookScreen> {
       if (current != null) _refreshMarks(current);
     });
     final pageLocked = !_readAhead && _pageChar != null && _pageChar! > _limit;
+    _totalPages = ref
+        .watch(bookDetailProvider(widget.bookId))
+        .valueOrNull
+        ?.totalPages;
+    final pageStart = _pageChar;
+    final pastBookmark = pageStart != null && pageStart > _limit;
+    final bookmarkedHere =
+        pageStart != null &&
+        overview?.currentAlignment != null &&
+        _limit >= pageStart &&
+        _limit <= (_pageEnd ?? pageStart);
 
-    return Scaffold(
-      appBar: AppBar(
-        title: const Text('Original pages'),
-        // Always there, so the viewer keeps its size when the first page
-        // number arrives: a resize makes epub.js show its last place again,
-        // undoing the jump to the reader's place.
-        bottom: PreferredSize(
-          preferredSize: const Size.fromHeight(20),
-          child: Padding(
-            padding: const EdgeInsets.only(bottom: 6),
-            child: Text(
-              page == null
-                  ? ''
-                  : [
-                      if (_chapter != null) _chapter!.title,
-                      'page $page of ${_chapterPages ?? '?'}',
-                    ].join(' · '),
-              overflow: TextOverflow.ellipsis,
-              style: theme.textTheme.labelMedium,
+    return PopScope(
+      canPop: _askedToMove || !pastBookmark,
+      onPopInvokedWithResult: (didPop, _) {
+        if (!didPop) _onLeave();
+      },
+      child: Scaffold(
+        appBar: AppBar(
+          title: const Text('Original pages'),
+          // Always there, so the viewer keeps its size when the first page
+          // number arrives: a resize makes epub.js show its last place again,
+          // undoing the jump to the reader's place.
+          bottom: PreferredSize(
+            preferredSize: const Size.fromHeight(20),
+            child: Padding(
+              padding: const EdgeInsets.only(bottom: 6),
+              child: Text(
+                page == null
+                    ? ''
+                    : [
+                        if (_chapter != null) _chapter!.title,
+                        'page $page of ${_chapterPages ?? '?'}',
+                      ].join(' · '),
+                overflow: TextOverflow.ellipsis,
+                style: theme.textTheme.labelMedium,
+              ),
             ),
           ),
-        ),
-        actions: [
-          // Same order as the chapter text's bar: contents, then the
-          // switch to the other view, so neither moves when switching.
-          if (overview != null)
-            IconButton(
-              key: const Key('original_chapters'),
-              tooltip: 'Chapters',
-              icon: const Icon(Icons.toc_rounded),
-              onPressed: _positioned ? () => _showChapters(overview) : null,
-            ),
-          if (overview != null && overview.chapters.isNotEmpty)
-            IconButton(
-              key: const Key('open_text_view'),
-              tooltip: 'Text view',
-              icon: const Icon(Icons.article_outlined),
-              onPressed: () => _openTextView(overview),
-            ),
-          if (_bytes != null)
-            IconButton(
-              key: const Key('original_notes'),
-              tooltip: 'Notes on this page',
-              icon: const Icon(Icons.edit_note_rounded),
-              onPressed: _pageChar == null || pageLocked ? null : _showNotes,
-            ),
-          if (_bytes != null)
-            IconButton(
-              key: const Key('original_read_ahead'),
-              tooltip: _readAhead
-                  ? 'Hide pages past my bookmark'
-                  : 'Show pages past my bookmark',
-              icon: Icon(
-                _readAhead
-                    ? Icons.visibility_off_outlined
-                    : Icons.visibility_outlined,
+          actions: [
+            // Same order as the chapter text's bar: contents, then the
+            // switch to the other view, so neither moves when switching.
+            if (overview != null)
+              IconButton(
+                key: const Key('original_chapters'),
+                tooltip: 'Chapters',
+                icon: const Icon(Icons.toc_rounded),
+                onPressed: _positioned ? () => _showChapters(overview) : null,
               ),
-              onPressed: _readAhead
-                  ? () => setState(() => _readAhead = false)
-                  : _enableReadAhead,
-            ),
-        ],
-      ),
-      body: overviewAsync.when(
-        loading: () => const Center(child: CircularProgressIndicator()),
-        error: (e, _) => ErrorState(
-          title: 'Couldn’t load this book',
-          error: e,
-          onRetry: () => ref.invalidate(virtualCopyProvider(widget.bookId)),
+            if (overview != null && overview.chapters.isNotEmpty)
+              IconButton(
+                key: const Key('open_text_view'),
+                tooltip: 'Text view',
+                icon: const Icon(Icons.article_outlined),
+                onPressed: () => _openTextView(overview),
+              ),
+            if (_bytes != null)
+              IconButton(
+                key: const Key('original_notes'),
+                tooltip: 'Notes on this page',
+                icon: const Icon(Icons.edit_note_rounded),
+                onPressed: _pageChar == null || pageLocked ? null : _showNotes,
+              ),
+            if (_bytes != null)
+              BookmarkPageButton(
+                isBookmarked: bookmarkedHere,
+                onPressed: overview == null || _pageEnd == null
+                    ? null
+                    : () => _bookmarkPage(overview),
+              ),
+            if (_bytes != null)
+              IconButton(
+                key: const Key('original_read_ahead'),
+                tooltip: _readAhead
+                    ? 'Hide pages past my bookmark'
+                    : 'Show pages past my bookmark',
+                icon: Icon(
+                  _readAhead
+                      ? Icons.visibility_off_outlined
+                      : Icons.visibility_outlined,
+                ),
+                onPressed: _readAhead
+                    ? () => setState(() => _readAhead = false)
+                    : _enableReadAhead,
+              ),
+          ],
         ),
-        data: (overview) {
-          if (overview == null) {
-            return const CenteredMessage('This book has no virtual copy yet.');
-          }
-          if (_error != null) {
-            return ErrorState(
-              title: 'Couldn’t download the book file',
-              error: _error!,
-              onRetry: () {
-                _loadingKey = null;
-                _load(overview.virtualCopy);
-              },
-            );
-          }
-          final bytes = _bytes;
-          if (bytes == null) return BookDownloadProgress(progress: _progress);
-          final locked = pageLocked;
-          final selection = locked ? null : _selection;
-          return Focus(
-            focusNode: _focus,
-            autofocus: true,
-            onKeyEvent: _onKey,
-            child: Listener(
-              onPointerSignal: _onPointerSignal,
-              child: Stack(
-                children: [
-                  Positioned.fill(
-                    child: EpubViewer(
-                      epubController: _controller,
-                      epubSource: EpubSource.fromData(bytes),
-                      displaySettings: EpubDisplaySettings(
-                        // One page at a time, as in the PDF view.
-                        spread: EpubSpread.none,
-                        flow: EpubFlow.paginated,
-                        snap: true,
-                      ),
-                      onEpubLoaded: () => _onEpubLoaded(overview),
-                      onRelocated: (location) =>
-                          _onRelocated(overview, location),
-                      onSelection: (text, cfi, rect, _) =>
-                          _onSelection(text, cfi, rect),
-                      onSelectionChanging: _clearSelection,
-                      onDeselection: _clearSelection,
-                      onAnnotationClicked: (cfi, _) =>
-                          _onAnnotationClicked(cfi),
-                    ),
-                  ),
-                  if (selection != null)
-                    _HighlightButton(
-                      selection: selection.rect,
-                      onPressed: () => _highlightSelection(overview),
-                    ),
-                  if (locked)
-                    const Positioned.fill(
-                      child: IgnorePointer(
-                        child: LockedPage(key: Key('epub_locked_page')),
-                      ),
-                    ),
-                  if (!_positioned)
+        body: overviewAsync.when(
+          loading: () => const Center(child: CircularProgressIndicator()),
+          error: (e, _) => ErrorState(
+            title: 'Couldn’t load this book',
+            error: e,
+            onRetry: () => ref.invalidate(virtualCopyProvider(widget.bookId)),
+          ),
+          data: (overview) {
+            if (overview == null) {
+              return const CenteredMessage(
+                'This book has no virtual copy yet.',
+              );
+            }
+            if (_error != null) {
+              return ErrorState(
+                title: 'Couldn’t download the book file',
+                error: _error!,
+                onRetry: () {
+                  _loadingKey = null;
+                  _load(overview.virtualCopy);
+                },
+              );
+            }
+            final bytes = _bytes;
+            if (bytes == null) return BookDownloadProgress(progress: _progress);
+            final locked = pageLocked;
+            final selection = locked ? null : _selection;
+            return Focus(
+              focusNode: _focus,
+              autofocus: true,
+              onKeyEvent: _onKey,
+              child: Listener(
+                onPointerSignal: _onPointerSignal,
+                child: Stack(
+                  children: [
                     Positioned.fill(
-                      child: ColoredBox(
-                        color: theme.colorScheme.surface,
-                        child: const Center(child: CircularProgressIndicator()),
+                      child: EpubViewer(
+                        epubController: _controller,
+                        epubSource: EpubSource.fromData(bytes),
+                        displaySettings: EpubDisplaySettings(
+                          // One page at a time, as in the PDF view.
+                          spread: EpubSpread.none,
+                          flow: EpubFlow.paginated,
+                          snap: true,
+                        ),
+                        onEpubLoaded: () => _onEpubLoaded(overview),
+                        onRelocated: (location) =>
+                            _onRelocated(overview, location),
+                        onSelection: (text, cfi, rect, _) =>
+                            _onSelection(text, cfi, rect),
+                        onSelectionChanging: _clearSelection,
+                        onDeselection: _clearSelection,
+                        onAnnotationClicked: (cfi, _) =>
+                            _onAnnotationClicked(cfi),
                       ),
                     ),
-                ],
+                    if (selection != null)
+                      _HighlightButton(
+                        selection: selection.rect,
+                        onPressed: () => _highlightSelection(overview),
+                      ),
+                    if (locked)
+                      const Positioned.fill(
+                        child: IgnorePointer(
+                          child: LockedPage(key: Key('epub_locked_page')),
+                        ),
+                      ),
+                    if (!_positioned)
+                      Positioned.fill(
+                        child: ColoredBox(
+                          color: theme.colorScheme.surface,
+                          child: const Center(
+                            child: CircularProgressIndicator(),
+                          ),
+                        ),
+                      ),
+                  ],
+                ),
               ),
-            ),
-          );
-        },
+            );
+          },
+        ),
       ),
     );
   }
