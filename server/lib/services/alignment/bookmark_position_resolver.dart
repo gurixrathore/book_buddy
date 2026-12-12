@@ -34,6 +34,29 @@ class ResolvedBookmarkAlignment {
 class BookmarkPositionResolver {
   const BookmarkPositionResolver._();
 
+  /// The last words of [text] before [offset] (about [maxChars] long,
+  /// starting at a word), used as a bookmark's anchor phrase so it resolves
+  /// back to [offset]. Null when there are too few letters to match on.
+  static String? anchorBefore(String text, int offset, {int maxChars = 80}) {
+    final end = offset.clamp(0, text.length);
+    var start = (end - maxChars).clamp(0, end);
+    if (start > 0 && !_isSpace(text.codeUnitAt(start - 1))) {
+      // Skip the cut word.
+      while (start < end && !_isSpace(text.codeUnitAt(start))) {
+        start++;
+      }
+    }
+    final words = text.substring(start, end).trim().split(RegExp(r'\s+'));
+    final snippet = words.where((w) => w.isNotEmpty).join(' ');
+    final letters = RegExp(r'[\p{L}\p{N}]', unicode: true)
+        .allMatches(snippet)
+        .length;
+    return letters >= 8 ? snippet : null;
+  }
+
+  static bool _isSpace(int unit) =>
+      unit == 0x20 || unit == 0x0A || unit == 0x0D || unit == 0x09;
+
   static ResolvedBookmarkAlignment resolve({
     required VirtualCopyFormat format,
     required List<VirtualChapter> chaptersWithText,

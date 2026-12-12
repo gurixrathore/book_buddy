@@ -351,6 +351,48 @@ void main() {
     expect(gone.status, 404);
   });
 
+  test('a bookmark saved from a reader view lands on its exact spot', () async {
+    final book = await createBook();
+    final link = await send(
+      'POST',
+      '/api/books/${book.id}/virtual-copy/url',
+      body: {
+        'url': 'https://www.gutenberg.org/ebooks/4242.txt',
+        'sourceType': 'gutenberg',
+      },
+    );
+    expect(link.status, 201, reason: link.json.toString());
+
+    // The spot just after "ledger filled with names" in the stored text.
+    final chapters = <String>[];
+    for (var i = 0; i < 3; i++) {
+      final res = await send(
+        'GET',
+        '/api/books/${book.id}/chapters/$i?readAhead=true',
+      );
+      chapters.add(res.json['chapter']['visibleText'] as String);
+    }
+    final text = chapters.join();
+    const phrase = 'ledger filled with names';
+    final spot = text.indexOf(phrase) + phrase.length;
+    expect(spot, greaterThan(phrase.length));
+
+    final bm = await send(
+      'POST',
+      '/api/books/${book.id}/bookmarks',
+      body: {'pageNumber': 2, 'charOffset': spot, 'shelve': false},
+    );
+    expect(bm.status, 201, reason: bm.json.toString());
+    final saved = Bookmark.fromJson(bm.json['bookmark'] as Map<String, dynamic>);
+    expect(saved.anchorSnippet, endsWith(phrase));
+    expect(saved.resolvedCharOffset, spot);
+    expect(saved.resolutionMethod?.wireValue, 'snippet');
+
+    // Kept reading: not put back on the shelf.
+    final bookRes = await send('GET', '/api/books/${book.id}');
+    expect(bookRes.json['book']['status'], 'reading');
+  });
+
   test('uploads EPUB bytes directly and replaces an existing copy', () async {
     final book = await createBook(totalPages: 30);
 

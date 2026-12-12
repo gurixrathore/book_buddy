@@ -24,6 +24,32 @@ void main() {
     expect(spoilerSafePdfPageLimit(pdfPageOffset: 0), 1);
   });
 
+  test('a bookmark saved in the EPUB pages gets a book page by its share '
+      'of the text', () {
+    expect(bookPageForChar(500, totalChars: 1000, totalPages: 200), 100);
+    expect(bookPageForChar(0, totalChars: 1000, totalPages: 200), 1);
+    // Only the very end is the last page (that marks the book finished).
+    expect(bookPageForChar(999, totalChars: 1000, totalPages: 200), 199);
+    expect(bookPageForChar(1000, totalChars: 1000, totalPages: 200), 200);
+    // Without a page count, page 1.
+    expect(bookPageForChar(500, totalChars: 1000, totalPages: null), 1);
+  });
+
+  test('a bookmark saved from a reader view sends its spot in the text', () {
+    const request = CreateBookmarkRequest(
+      pageNumber: 12,
+      charOffset: 3456,
+      shelve: false,
+    );
+    final json = request.toJson();
+    expect(json['charOffset'], 3456);
+    expect(CreateBookmarkRequest.fromJson(json).charOffset, 3456);
+    expect(
+      const CreateBookmarkRequest(pageNumber: 1).toJson(),
+      isNot(contains('charOffset')),
+    );
+  });
+
   Future<FakeBookBuddyApiClient> openChapter(
     WidgetTester tester, {
     required VirtualCopyFormat format,

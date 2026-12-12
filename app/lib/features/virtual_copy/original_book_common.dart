@@ -69,6 +69,98 @@ Future<bool> confirmReadAhead(BuildContext context) async =>
     ) ==
     true;
 
+/// Moves the book's bookmark to the page on screen: book page
+/// [pageNumber], ending at [charOffset] in the virtual copy's text when
+/// known. The book stays in reading. True when saved.
+Future<bool> saveReaderBookmark(
+  BuildContext context,
+  WidgetRef ref, {
+  required String bookId,
+  required int pageNumber,
+  int? charOffset,
+}) async {
+  final messenger = ScaffoldMessenger.of(context);
+  try {
+    await ref
+        .read(apiClientProvider)
+        .saveBookmark(
+          bookId,
+          CreateBookmarkRequest(
+            pageNumber: pageNumber,
+            charOffset: charOffset,
+            shelve: false,
+          ),
+        );
+  } catch (e) {
+    messenger.showSnackBar(
+      SnackBar(
+        content: Text('Couldn’t save the bookmark: ${describeApiError(e)}'),
+      ),
+    );
+    return false;
+  }
+  ref.invalidate(bookDetailProvider(bookId));
+  ref.invalidate(bookmarkHistoryProvider(bookId));
+  ref.invalidate(summariesProvider(bookId));
+  ref.invalidate(bookshelfListProvider);
+  ref.invalidate(virtualCopyProvider(bookId));
+  ref.invalidate(chapterSliceProvider);
+  messenger.showSnackBar(
+    SnackBar(content: Text('Bookmarked page $pageNumber')),
+  );
+  return true;
+}
+
+/// Asks, on leaving a page past the bookmark, whether to move the bookmark
+/// there: true to move it, false to leave it, null (dismissed) to stay on
+/// the page.
+Future<bool?> askToMoveBookmark(BuildContext context, int pageNumber) =>
+    showDialog<bool>(
+      context: context,
+      builder: (ctx) => AlertDialog(
+        title: Text('Move your bookmark to page $pageNumber?'),
+        content: const Text(
+          'You’re past your bookmark. Moving it keeps summaries, quizzes and '
+          'these pages spoiler-safe up to here.',
+        ),
+        actions: [
+          TextButton(
+            key: const Key('keep_bookmark'),
+            onPressed: () => Navigator.pop(ctx, false),
+            child: const Text('Keep it where it is'),
+          ),
+          FilledButton(
+            key: const Key('move_bookmark'),
+            onPressed: () => Navigator.pop(ctx, true),
+            child: const Text('Move bookmark'),
+          ),
+        ],
+      ),
+    );
+
+/// The app bar button that bookmarks the page on screen. Filled while the
+/// bookmark is on this page.
+class BookmarkPageButton extends StatelessWidget {
+  const BookmarkPageButton({
+    super.key,
+    required this.isBookmarked,
+    required this.onPressed,
+  });
+
+  final bool isBookmarked;
+  final VoidCallback? onPressed;
+
+  @override
+  Widget build(BuildContext context) => IconButton(
+    key: const Key('bookmark_page'),
+    tooltip: isBookmarked ? 'Bookmarked here' : 'Bookmark this page',
+    icon: Icon(
+      isBookmarked ? Icons.bookmark_rounded : Icons.bookmark_add_outlined,
+    ),
+    onPressed: onPressed,
+  );
+}
+
 /// Covers a page past the bookmark.
 class LockedPage extends StatelessWidget {
   const LockedPage({super.key});

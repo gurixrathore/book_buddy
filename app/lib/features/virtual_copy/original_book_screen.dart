@@ -89,6 +89,53 @@ class _OriginalBookScreenState extends ConsumerState<_PdfBookScreen> {
 
   bool _isLocked(int page) => !_readAhead && page > _limit;
 
+  /// Set once the reader has been asked about moving the bookmark on
+  /// leaving, so they are asked only once.
+  bool _askedToMove = false;
+
+  /// The book page on screen, when it has one (not the front matter).
+  int? get _printedPage {
+    final page = _page;
+    if (page == null) return null;
+    final printed = page - _pageOffset;
+    return printed >= 1 ? printed : null;
+  }
+
+  /// Moves the bookmark to the end of the page on screen.
+  Future<void> _bookmarkPage() async {
+    final page = _page;
+    final printed = _printedPage;
+    if (page == null || printed == null) return;
+    final onPage = chaptersOnPdfPage(
+      _mapper?.chapters ?? const <VirtualChapter>[],
+      page,
+    );
+    await saveReaderBookmark(
+      context,
+      ref,
+      bookId: widget.bookId,
+      pageNumber: printed,
+      charOffset: onPage.isEmpty
+          ? null
+          : pdfPageCharRange(onPage.last, page).end,
+    );
+  }
+
+  /// On leaving a page past the bookmark, offers to move the bookmark there.
+  Future<void> _onLeave() async {
+    final printed = _printedPage;
+    if (printed == null) return;
+    setState(() => _askedToMove = true);
+    final move = await askToMoveBookmark(context, printed);
+    if (!mounted) return;
+    if (move == null) {
+      setState(() => _askedToMove = false);
+      return;
+    }
+    if (move) await _bookmarkPage();
+    if (mounted) Navigator.of(context).maybePop();
+  }
+
   PdfTextMapper _mapperFor(List<VirtualChapter> chapters) {
     final current = _mapper;
     if (current != null && identical(current.chapters, chapters)) {
@@ -450,102 +497,124 @@ class _OriginalBookScreenState extends ConsumerState<_PdfBookScreen> {
     final page = _page;
     final printed = page == null ? null : page - offset;
     final theme = Theme.of(context);
+    final pastBookmark =
+        page != null && page > limit && printed != null && printed >= 1;
 
-    return Scaffold(
-      appBar: AppBar(
-        title: const Text('Original pages'),
-        bottom: page == null
-            ? null
-            : PreferredSize(
-                preferredSize: const Size.fromHeight(20),
-                child: Padding(
-                  padding: const EdgeInsets.only(bottom: 6),
-                  child: Text(
-                    [
-                      'PDF page $page of ${_pageCount ?? '?'}',
-                      if (printed != null && printed >= 1) 'book page $printed',
-                    ].join(' · '),
-                    style: theme.textTheme.labelMedium,
+    return PopScope(
+      canPop: _askedToMove || !pastBookmark,
+      onPopInvokedWithResult: (didPop, _) {
+        if (!didPop) _onLeave();
+      },
+      child: Scaffold(
+        appBar: AppBar(
+          title: const Text('Original pages'),
+          bottom: page == null
+              ? null
+              : PreferredSize(
+                  preferredSize: const Size.fromHeight(20),
+                  child: Padding(
+                    padding: const EdgeInsets.only(bottom: 6),
+                    child: Text(
+                      [
+                        'PDF page $page of ${_pageCount ?? '?'}',
+                        if (printed != null && printed >= 1)
+                          'book page $printed',
+                      ].join(' · '),
+                      style: theme.textTheme.labelMedium,
+                    ),
                   ),
                 ),
+          actions: [
+            // Same order as the chapter text's bar: contents, then the
+            // switch to the other view, so neither moves when switching.
+            if (overview != null)
+              IconButton(
+                key: const Key('original_chapters'),
+                tooltip: 'Chapters',
+                icon: const Icon(Icons.toc_rounded),
+                // Shown (disabled) while the pages load, so the buttons
+                // after it don't shift.
+                onPressed: _bytes == null
+                    ? null
+                    : () => _showChapters(overview.chapters, limit),
               ),
-        actions: [
-          // Same order as the chapter text's bar: contents, then the
-          // switch to the other view, so neither moves when switching.
-          if (overview != null)
-            IconButton(
-              key: const Key('original_chapters'),
-              tooltip: 'Chapters',
-              icon: const Icon(Icons.toc_rounded),
-              // Shown (disabled) while the pages load, so the buttons
-              // after it don't shift.
-              onPressed: _bytes == null
-                  ? null
-                  : () => _showChapters(overview.chapters, limit),
-            ),
-          if (overview != null && overview.chapters.isNotEmpty)
-            IconButton(
-              key: const Key('open_text_view'),
-              tooltip: 'Text view',
-              icon: const Icon(Icons.article_outlined),
-              onPressed: () => _openTextView(overview.chapters),
-            ),
-          if (_bytes != null)
-            IconButton(
-              key: const Key('original_notes'),
-              tooltip: 'Notes on this page',
-              icon: const Icon(Icons.edit_note_rounded),
-              onPressed: page == null || _isLocked(page) ? null : _showNotes,
-            ),
-          if (_bytes != null)
-            IconButton(
-              key: const Key('original_read_ahead'),
-              tooltip: _readAhead
-                  ? 'Hide pages past my bookmark'
-                  : 'Show pages past my bookmark',
-              icon: Icon(
-                _readAhead
-                    ? Icons.visibility_off_outlined
-                    : Icons.visibility_outlined,
+            if (overview != null && overview.chapters.isNotEmpty)
+              IconButton(
+                key: const Key('open_text_view'),
+                tooltip: 'Text view',
+                icon: const Icon(Icons.article_outlined),
+                onPressed: () => _openTextView(overview.chapters),
               ),
-              onPressed: _readAhead
-                  ? () => setState(() => _readAhead = false)
-                  : _enableReadAhead,
-            ),
-        ],
-      ),
-      body: overviewAsync.when(
-        loading: () => const Center(child: CircularProgressIndicator()),
-        error: (e, _) => ErrorState(
-          title: 'Couldn’t load this book',
-          error: e,
-          onRetry: () => ref.invalidate(virtualCopyProvider(widget.bookId)),
+            if (_bytes != null)
+              IconButton(
+                key: const Key('original_notes'),
+                tooltip: 'Notes on this page',
+                icon: const Icon(Icons.edit_note_rounded),
+                onPressed: page == null || _isLocked(page) ? null : _showNotes,
+              ),
+            if (_bytes != null)
+              BookmarkPageButton(
+                isBookmarked:
+                    printed != null &&
+                    book?.currentBookmark?.pageNumber == printed,
+                onPressed: printed == null || printed < 1
+                    ? null
+                    : _bookmarkPage,
+              ),
+            if (_bytes != null)
+              IconButton(
+                key: const Key('original_read_ahead'),
+                tooltip: _readAhead
+                    ? 'Hide pages past my bookmark'
+                    : 'Show pages past my bookmark',
+                icon: Icon(
+                  _readAhead
+                      ? Icons.visibility_off_outlined
+                      : Icons.visibility_outlined,
+                ),
+                onPressed: _readAhead
+                    ? () => setState(() => _readAhead = false)
+                    : _enableReadAhead,
+              ),
+          ],
         ),
-        data: (overview) {
-          if (overview == null) {
-            return const CenteredMessage('This book has no virtual copy yet.');
-          }
-          if (overview.virtualCopy.format != VirtualCopyFormat.pdf) {
-            return const CenteredMessage(
-              'Original pages are available for PDF and EPUB books.',
-            );
-          }
-          if (_error != null) {
-            return ErrorState(
-              title: 'Couldn’t download the book file',
-              error: _error!,
-              onRetry: () {
-                _loadingKey = null;
-                _load(overview.virtualCopy);
-              },
-            );
-          }
-          final bytes = _bytes;
-          if (bytes == null) return BookDownloadProgress(progress: _progress);
-          final bookmarkPdfPage = book?.currentBookmark == null ? null : limit;
-          final start = widget.initialPdfPage ?? bookmarkPdfPage ?? 1;
-          return _viewer(bytes, start, limit, theme);
-        },
+        body: overviewAsync.when(
+          loading: () => const Center(child: CircularProgressIndicator()),
+          error: (e, _) => ErrorState(
+            title: 'Couldn’t load this book',
+            error: e,
+            onRetry: () => ref.invalidate(virtualCopyProvider(widget.bookId)),
+          ),
+          data: (overview) {
+            if (overview == null) {
+              return const CenteredMessage(
+                'This book has no virtual copy yet.',
+              );
+            }
+            if (overview.virtualCopy.format != VirtualCopyFormat.pdf) {
+              return const CenteredMessage(
+                'Original pages are available for PDF and EPUB books.',
+              );
+            }
+            if (_error != null) {
+              return ErrorState(
+                title: 'Couldn’t download the book file',
+                error: _error!,
+                onRetry: () {
+                  _loadingKey = null;
+                  _load(overview.virtualCopy);
+                },
+              );
+            }
+            final bytes = _bytes;
+            if (bytes == null) return BookDownloadProgress(progress: _progress);
+            final bookmarkPdfPage = book?.currentBookmark == null
+                ? null
+                : limit;
+            final start = widget.initialPdfPage ?? bookmarkPdfPage ?? 1;
+            return _viewer(bytes, start, limit, theme);
+          },
+        ),
       ),
     );
   }

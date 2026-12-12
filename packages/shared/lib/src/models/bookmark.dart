@@ -96,6 +96,7 @@ class CreateBookmarkRequest {
     this.note,
     this.markFinished = false,
     this.shelve = true,
+    this.charOffset,
   });
 
   final int pageNumber;
@@ -110,6 +111,11 @@ class CreateBookmarkRequest {
   /// book in active `reading` status.
   final bool shelve;
 
+  /// Where the reader stopped in the virtual copy's text, when saved from
+  /// a reader view. The server keeps the words just before it as the
+  /// anchor phrase, so the bookmark lands there exactly.
+  final int? charOffset;
+
   factory CreateBookmarkRequest.fromJson(Map<String, dynamic> json) {
     return CreateBookmarkRequest(
       pageNumber: json['pageNumber'] as int,
@@ -119,6 +125,7 @@ class CreateBookmarkRequest {
       note: json['note'] as String?,
       markFinished: json['markFinished'] as bool? ?? false,
       shelve: json['shelve'] as bool? ?? true,
+      charOffset: json['charOffset'] as int?,
     );
   }
 
@@ -130,5 +137,18 @@ class CreateBookmarkRequest {
     'note': note,
     'markFinished': markFinished,
     'shelve': shelve,
+    if (charOffset != null) 'charOffset': charOffset,
   };
+
+  CreateBookmarkRequest withAnchorSnippet(String? snippet) =>
+      CreateBookmarkRequest(
+        pageNumber: pageNumber,
+        progressFraction: progressFraction,
+        chapterIndex: chapterIndex,
+        anchorSnippet: snippet,
+        note: note,
+        markFinished: markFinished,
+        shelve: shelve,
+        charOffset: charOffset,
+      );
 }

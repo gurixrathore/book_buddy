@@ -15,6 +15,7 @@ import '../config/server_config.dart';
 import '../db/annotation_repository.dart';
 import '../db/book_repository.dart';
 import '../db/bookmark_repository.dart';
+import '../services/alignment/bookmark_position_resolver.dart';
 import '../db/database.dart';
 import '../db/user_repository.dart';
 import '../db/virtual_copy_repository.dart';
@@ -407,7 +408,20 @@ class ApiRouter {
     if (payload['pageNumber'] is! int || (payload['pageNumber'] as int) < 0) {
       return _jsonError(400, 'pageNumber must be a non-negative integer');
     }
-    final createReq = CreateBookmarkRequest.fromJson(payload);
+    var createReq = CreateBookmarkRequest.fromJson(payload);
+    final charOffset = createReq.charOffset;
+    if (charOffset != null) {
+      // Saved from a reader view: anchor on the words just before the spot,
+      // so it resolves there exactly, also after later re-alignments.
+      final chapters = await virtualCopies.getChaptersWithText(tenant, bookId);
+      final text = chapters.map((c) => c.extractedText ?? '').join();
+      if (text.isNotEmpty) {
+        createReq = createReq.withAnchorSnippet(
+          BookmarkPositionResolver.anchorBefore(text, charOffset) ??
+              createReq.anchorSnippet,
+        );
+      }
+    }
     final saved = await bookmarks.saveBookmark(tenant, bookId, createReq);
     if (saved == null) {
       return _jsonError(404, 'Book not found');
