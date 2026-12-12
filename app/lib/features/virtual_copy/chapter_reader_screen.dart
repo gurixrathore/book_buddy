@@ -6,6 +6,7 @@ import 'package:flutter_riverpod/flutter_riverpod.dart';
 import '../../app/book_pages.dart';
 import '../../core/api_client.dart';
 import '../../core/widgets/error_state.dart';
+import '../glossary/glossary_sheet.dart';
 import '../notebook/annotation_composer_sheet.dart';
 import '../notebook/annotation_style.dart';
 import '../notebook/annotation_threads_sheet.dart';
@@ -659,6 +660,22 @@ class _ChapterReaderScreenState extends ConsumerState<ChapterReaderScreen> {
                 ContextMenuButtonItem(
                   label: 'Highlight',
                   onPressed: () => _highlightSelection(slice, editable, from),
+                ),
+              if (!sel.isCollapsed &&
+                  isGlossaryTerm(
+                    sel.textInside(editable.textEditingValue.text),
+                  ))
+                ContextMenuButtonItem(
+                  label: 'Who is this?',
+                  onPressed: () {
+                    final term = sel.textInside(editable.textEditingValue.text);
+                    editable.hideToolbar();
+                    showGlossarySheet(
+                      context,
+                      bookId: widget.bookId,
+                      term: term,
+                    );
+                  },
                 ),
               if (touched != null)
                 ContextMenuButtonItem(

@@ -818,6 +818,54 @@ class FakeBookBuddyApiClient implements BookBuddyApiClient {
   Future<List<Summary>> listSummaries(String bookId) async =>
       List.of(summariesByBook[bookId] ?? const []);
 
+  final glossaryByBook = <String, List<GlossaryEntry>>{};
+  final glossaryRequests = <({String bookId, String term})>[];
+
+  /// Error to answer lookups with: (status, code, message).
+  (int, String, String)? glossaryError;
+
+  @override
+  Future<List<GlossaryEntry>> listGlossary(String bookId) async =>
+      List.of(glossaryByBook[bookId] ?? const []);
+
+  @override
+  Future<GlossaryEntry> lookupGlossary(
+    String bookId,
+    String term, {
+    bool refresh = false,
+  }) async {
+    glossaryRequests.add((bookId: bookId, term: term));
+    final error = glossaryError;
+    if (error != null) {
+      final options = RequestOptions(path: '/api/books/$bookId/glossary');
+      throw DioException(
+        requestOptions: options,
+        type: DioExceptionType.badResponse,
+        response: Response(
+          requestOptions: options,
+          statusCode: error.$1,
+          data: {'error': error.$3, 'code': error.$2},
+        ),
+      );
+    }
+    final entry = GlossaryEntry(
+      id: 'gl-${glossaryRequests.length}',
+      bookId: bookId,
+      term: term,
+      contentMarkdown: '**$term** is someone you met in chapter 1.',
+      maxCharOffset: 500,
+      mentionCount: 3,
+      firstChapterIndex: 0,
+      firstChapterTitle: 'Chapter 1. The Letter',
+      createdAt: DateTime.utc(2026, 12, 11),
+    );
+    glossaryByBook[bookId] = [
+      entry,
+      ...?glossaryByBook[bookId]?.where((e) => e.term != term),
+    ];
+    return entry;
+  }
+
   @override
   Future<Summary> generateSummary(
     String bookId,
