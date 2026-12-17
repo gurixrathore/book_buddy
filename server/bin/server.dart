@@ -38,6 +38,13 @@ Future<void> main() async {
     config.serverPort,
   );
 
+  // Books still being indexed for idea search when the server last stopped.
+  unawaited(
+    apiRouter.ideaIndex.resumeAll().catchError((Object e) {
+      stdout.writeln('Could not resume the idea index: $e');
+    }),
+  );
+
   stdout.writeln(
     'Book Buddy API listening on http://${server.address.host}:${server.port}',
   );

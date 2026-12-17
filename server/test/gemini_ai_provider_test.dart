@@ -235,6 +235,97 @@ void main() {
       expect(keyCalls, 1);
     });
 
+    test('tells a daily quota from a per-minute limit', () async {
+      Map<String, dynamic> quotaError(
+        String quotaId,
+        String limit, {
+        String? retryDelay,
+      }) => {
+        'error': {
+          'message': 'You exceeded your current quota.',
+          'status': 'RESOURCE_EXHAUSTED',
+          'details': [
+            {
+              '@type': 'type.googleapis.com/google.rpc.QuotaFailure',
+              'violations': [
+                {'quotaId': quotaId, 'quotaValue': limit},
+              ],
+            },
+            if (retryDelay != null)
+              {
+                '@type': 'type.googleapis.com/google.rpc.RetryInfo',
+                'retryDelay': retryDelay,
+              },
+          ],
+        },
+      };
+      Future<({AiProviderException error, int calls, String log})> run(
+        Map<String, dynamic> body,
+      ) async {
+        var calls = 0;
+        final log = <String>[];
+        final provider = GeminiAiProvider(
+          httpClient: MockClient((_) async {
+            calls++;
+            return http.Response(jsonEncode(body), 429);
+          }),
+          retryDelays: const [Duration.zero],
+          log: log.add,
+        );
+        try {
+          await provider.embed(
+            apiKey: 'k',
+            model: 'gemini-embedding-2',
+            inputs: const [EmbeddingInput('x')],
+            task: EmbeddingTask.document,
+            dimensions: 768,
+          );
+        } on AiProviderException catch (e) {
+          return (error: e, calls: calls, log: log.join('\n'));
+        }
+        fail('expected an error');
+      }
+
+      final daily = await run(
+        quotaError('EmbedContentRequestsPerDayPerProject-FreeTier', '1000'),
+      );
+      expect(daily.error.kind, AiErrorKind.rateLimited);
+      expect(daily.error.dailyQuota, isTrue);
+      expect(daily.error.message, contains('daily quota'));
+      expect(daily.calls, 1, reason: 'retrying at once cannot help');
+      expect(
+        daily.log,
+        contains('EmbedContentRequestsPerDayPerProject-FreeTier (limit 1000)'),
+      );
+
+      final minute = await run(
+        quotaError('EmbedContentRequestsPerMinutePerProject-FreeTier', '100'),
+      );
+      expect(minute.error.dailyQuota, isFalse);
+      expect(minute.calls, 2);
+      expect(minute.log, contains('PerMinute'));
+
+      // It waits as long as Gemini asks, or leaves a long wait to the caller.
+      final short = await run(
+        quotaError('TokensPerMinute-FreeTier', '30000', retryDelay: '0.4s'),
+      );
+      expect(short.calls, 2);
+      expect(short.log, contains('retrying in 1s'));
+      final long = await run(
+        quotaError('TokensPerMinute-FreeTier', '30000', retryDelay: '32s'),
+      );
+      expect(long.calls, 1);
+      expect(long.error.retryAfter, const Duration(seconds: 32));
+      expect(long.error.message, contains('Wait 32 seconds'));
+
+      // Without details, the log has Gemini's own words.
+      final bare = await run({
+        'error': {'message': 'Resource has been exhausted'},
+      });
+      expect(bare.error.dailyQuota, isFalse);
+      expect(bare.log, contains('Resource has been exhausted'));
+    });
+
     test('maps API errors to reader-friendly kinds', () async {
       Future<AiErrorKind> kindFor(int status, Map<String, dynamic> body) async {
         try {

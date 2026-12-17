@@ -25,27 +25,39 @@ class IdeaIndexService {
   IdeaIndexService({
     required AppDatabase database,
     required this.ai,
-    this.embedBatchSize = 50,
+    this.embedBatchSize = 20,
     this.rateLimitWait = const Duration(seconds: 65),
     this.maxRateLimitWaits = 20,
-    this.paceAfterRateLimit = const Duration(seconds: 20),
+    this.paceAfterRateLimit = const Duration(seconds: 30),
+    this.retryAfterFailure = const Duration(minutes: 10),
+    this.retryAfterDailyQuota = const Duration(hours: 1),
     void Function(String message)? log,
   }) : _db = database,
        _log = log ?? stderr.writeln;
 
   final AppDatabase _db;
   final AiService ai;
+
+  /// Pieces per embedding call. Twenty ~400-word passages are roughly 12,000
+  /// tokens, well inside the 30,000 a minute of Gemini's free tier; fifty
+  /// could use all of it at once.
   final int embedBatchSize;
 
   /// How long the background job waits when the provider says it is over
-  /// its rate limit, before trying again (at most [maxRateLimitWaits] times
-  /// in a row before giving up until the next round).
+  /// its rate limit without saying for how long. It waits at most
+  /// [maxRateLimitWaits] times in a row before giving up until the next round.
   final Duration rateLimitWait;
   final int maxRateLimitWaits;
 
   /// Once rate-limited, the pause between batches, which leaves the
   /// per-minute quota room for the reader's own searches.
   final Duration paceAfterRateLimit;
+
+  /// How long after the background job gave up it starts again by itself:
+  /// after an error that may pass (rate limits, network, database), and
+  /// after running out of the provider's quota for the day.
+  final Duration retryAfterFailure;
+  final Duration retryAfterDailyQuota;
   final void Function(String message) _log;
 
   /// Per user: the refresh in progress, so refreshes run one at a time.
@@ -55,6 +67,9 @@ class IdeaIndexService {
   /// Per user: the background job, and whether to run it again when done.
   final _jobs = <String, Future<void>>{};
   final _rerun = <String>{};
+
+  /// Per user: when a job that gave up starts again.
+  final _retries = <String, Timer>{};
 
   /// Per user: why embedding last stopped, cleared when it next succeeds.
   final _lastError = <String, String>{};
@@ -157,21 +172,27 @@ class IdeaIndexService {
   void schedule(TenantContext tenant) {
     if (!ai.canEmbed) return;
     final userId = tenant.userId;
+    _retries.remove(userId)?.cancel();
     if (_jobs.containsKey(userId)) {
       _rerun.add(userId);
       return;
     }
+    Duration? retryIn;
     Future<void> run() async {
       do {
         _rerun.remove(userId);
+        retryIn = null;
         try {
           await refresh(tenant);
-          await embedPending(tenant);
+          final stoppedBy = await embedPending(tenant);
+          if (stoppedBy != null) retryIn = _retryDelay(stoppedBy);
         } on ServerException catch (e) {
           // A book deleted for good while its rows were being written;
           // the next round won't see it.
           if (e.code != '23503') _log('Idea index for $userId failed: $e');
+          retryIn = retryAfterFailure;
         } catch (e, st) {
+          retryIn = retryAfterFailure;
           _log('Idea index for $userId failed: $e\n$st');
         }
       } while (_rerun.contains(userId));
@@ -181,7 +202,41 @@ class IdeaIndexService {
     // for itself.
     _jobs[userId] = run().whenComplete(() {
       _jobs.remove(userId);
+      final delay = retryIn;
+      if (delay == null) return;
+      _log(
+        'Idea index for $userId is unfinished; trying again in '
+        '${delay.inMinutes} min.',
+      );
+      _retries[userId] = Timer(delay, () => schedule(tenant));
     });
+  }
+
+  /// How long to wait before starting again after [error], or null when
+  /// trying again won't help until the reader changes something.
+  Duration? _retryDelay(AiProviderException error) => switch (error.kind) {
+    AiErrorKind.rateLimited =>
+      error.dailyQuota ? retryAfterDailyQuota : retryAfterFailure,
+    AiErrorKind.unavailable => retryAfterFailure,
+    AiErrorKind.invalidKey ||
+    AiErrorKind.unknownModel ||
+    AiErrorKind.blocked => null,
+  };
+
+  /// Carries on with the shelf of every reader who has searched by idea:
+  /// jobs and retries don't outlive the server. Called when it starts.
+  Future<void> resumeAll() async {
+    if (!ai.canEmbed) return;
+    (await optedInReaders()).forEach(schedule);
+  }
+
+  /// Every reader who has searched by idea (see [isOptedIn]).
+  Future<List<TenantContext>> optedInReaders() async {
+    final rows = await _db.pool.execute(
+      'SELECT user_id::text FROM user_settings '
+      'WHERE idea_search_started_at IS NOT NULL',
+    );
+    return [for (final r in rows) TenantContext(userId: r[0] as String)];
   }
 
   Future<T> _serialized<T>(String userId, Future<T> Function() action) {
@@ -489,10 +544,12 @@ class IdeaIndexService {
 
   /// Embeds every row of [tenant]'s shelf that has no embedding from the
   /// current model, [embedBatchSize] at a time. When the provider is over
-  /// its rate limit it waits and goes on, more slowly; other provider errors
-  /// stop it (remembered for [lastError]). Run by the background job only;
-  /// rows whose text changes meanwhile are left for the next round.
-  Future<void> embedPending(TenantContext tenant) async {
+  /// its rate limit it waits and goes on, more slowly; a used-up daily quota
+  /// and other provider errors stop it (remembered for [lastError]). Returns
+  /// the error that stopped it, or null when it finished. Run by the
+  /// background job only; rows whose text changes meanwhile are left for the
+  /// next round.
+  Future<AiProviderException?> embedPending(TenantContext tenant) async {
     final model = ai.embeddingModel;
     var rateLimited = false;
     var waits = 0;
@@ -519,7 +576,7 @@ class IdeaIndexService {
       });
       if (rows.isEmpty) {
         _lastError.remove(tenant.userId);
-        return;
+        return null;
       }
       final EmbeddingResult result;
       try {
@@ -535,14 +592,20 @@ class IdeaIndexService {
             ),
         ], EmbeddingTask.document);
       } on AiProviderException catch (e) {
-        if (e.kind == AiErrorKind.rateLimited && waits < maxRateLimitWaits) {
+        if (e.kind == AiErrorKind.rateLimited &&
+            !e.dailyQuota &&
+            waits < maxRateLimitWaits) {
           rateLimited = true;
           waits++;
-          await Future<void>.delayed(rateLimitWait);
+          // The second is for the provider's clock and ours differing.
+          final asked = e.retryAfter;
+          await Future<void>.delayed(
+            asked == null ? rateLimitWait : asked + const Duration(seconds: 1),
+          );
           continue;
         }
         _lastError[tenant.userId] = e.message;
-        return;
+        return e;
       }
       waits = 0;
       await _db.withTenantTx(tenant, (tx) async {

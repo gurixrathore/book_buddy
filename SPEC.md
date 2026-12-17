@@ -321,7 +321,7 @@ abstract class EmbeddingProvider {
   });
 }
 ```
-- **Default Implementation (`GeminiAiProvider`):** REST `batchEmbedContents` (up to 100 texts per call) with `gemini-embedding-2` at 768 dimensions. That model takes the task written into the text (`task: search result | query: …` for queries, `title: … | text: …` for passages); `gemini-embedding-001` gets `taskType` and `title` fields instead. Vectors are scaled to unit length. Errors map to the same `AiProviderException` kinds as text generation, with retries on overload and rate limits.
+- **Default Implementation (`GeminiAiProvider`):** REST `batchEmbedContents` (up to 100 texts per call) with `gemini-embedding-2` at 768 dimensions. That model takes the task written into the text (`task: search result | query: …` for queries, `title: … | text: …` for passages); `gemini-embedding-001` gets `taskType` and `title` fields instead. Vectors are scaled to unit length. Errors map to the same `AiProviderException` kinds as text generation, with retries on overload and per-minute rate limits (a used-up daily quota is not retried at once); waits follow the delay Gemini asks for in the error body (`RetryInfo`; its headers carry none), and the log names the limit that was hit. When background indexing has to give up, it starts again by itself: 10 minutes after a passing error, hourly while the daily quota is used up, and when the server starts.
 
 ---
 
