@@ -757,6 +757,104 @@ void main() {
       expect((await patient.status(tenantA)).lastError, 'bad');
     });
 
+    test('waits as long as the provider asks', () async {
+      await saveKey();
+      await addBook('Systems', description: 'Feedback loops.');
+      embedder
+        ..failWith = const AiProviderException(
+          AiErrorKind.rateLimited,
+          'slow down',
+          retryAfter: Duration.zero,
+        )
+        ..failTimes = 1;
+      final index = IdeaIndexService(
+        database: db,
+        ai: router.ai,
+        // Would time the test out if it were used.
+        rateLimitWait: const Duration(minutes: 5),
+        paceAfterRateLimit: Duration.zero,
+      );
+      await index.refresh(tenantA);
+      expect(await index.embedPending(tenantA), isNull);
+      expect((await index.status(tenantA)).complete, isTrue);
+    });
+
+    group('when the background job gives up', () {
+      IdeaIndexService service() => IdeaIndexService(
+        database: db,
+        ai: router.ai,
+        retryAfterFailure: const Duration(milliseconds: 50),
+        retryAfterDailyQuota: const Duration(milliseconds: 50),
+        log: (_) {},
+      );
+
+      Future<void> waitUntilComplete(IdeaIndexService index) async {
+        for (var i = 0; i < 100; i++) {
+          if ((await index.status(tenantA)).complete) return;
+          await Future<void>.delayed(const Duration(milliseconds: 20));
+        }
+        fail('the index never finished');
+      }
+
+      for (final (name, error) in [
+        (
+          'a used-up daily quota',
+          const AiProviderException(
+            AiErrorKind.rateLimited,
+            'daily quota used up',
+            dailyQuota: true,
+          ),
+        ),
+        (
+          'a network error',
+          const AiProviderException(AiErrorKind.unavailable, 'offline'),
+        ),
+      ]) {
+        test('it starts again by itself after $name', () async {
+          await saveKey();
+          await addBook('Systems', description: 'Feedback loops.');
+          embedder
+            ..failWith = error
+            ..failTimes = 2;
+          final index = service()..schedule(tenantA);
+          await index.whenIdle(tenantA);
+          // One call, not a wait-and-retry loop.
+          expect(embedder.calls, hasLength(1));
+          expect(index.lastError(tenantA), error.message);
+
+          await waitUntilComplete(index);
+          await index.whenIdle(tenantA);
+          expect(embedder.calls, hasLength(3));
+          expect(index.lastError(tenantA), isNull);
+        });
+      }
+
+      test('it leaves a rejected key alone', () async {
+        await saveKey();
+        await addBook('Systems', description: 'Feedback loops.');
+        embedder.failWith = const AiProviderException(
+          AiErrorKind.invalidKey,
+          'bad key',
+        );
+        final index = service()..schedule(tenantA);
+        await index.whenIdle(tenantA);
+        await Future<void>.delayed(const Duration(milliseconds: 200));
+        expect(embedder.calls, hasLength(1));
+      });
+
+      // resumeAll itself isn't run here: it would index the shelves of any
+      // real readers in the development database with the fake embedder.
+      test('a restarted server resumes only opted-in readers', () async {
+        Future<bool> resumed() async => (await service().optedInReaders()).any(
+          (t) => t.userId == tenantAId,
+        );
+        await saveKey();
+        expect(await resumed(), isFalse);
+        await service().optIn(tenantA);
+        expect(await resumed(), isTrue);
+      });
+    });
+
     test('sends nothing to the model before the first idea search', () async {
       await saveKey();
       final bookId = await addBook(

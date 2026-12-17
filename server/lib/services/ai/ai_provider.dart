@@ -52,10 +52,27 @@ enum AiErrorKind {
 }
 
 class AiProviderException implements Exception {
-  const AiProviderException(this.kind, this.message);
+  const AiProviderException(
+    this.kind,
+    this.message, {
+    this.dailyQuota = false,
+    this.retryAfter,
+    this.detail,
+  });
 
   final AiErrorKind kind;
   final String message;
+
+  /// Whether a [AiErrorKind.rateLimited] error is a limit per day, which
+  /// waiting a minute won't clear.
+  final bool dailyQuota;
+
+  /// How long the provider said to wait before trying again, if it did.
+  final Duration? retryAfter;
+
+  /// What the provider said about it, for the server's log only (such as
+  /// which limit was hit).
+  final String? detail;
 
   /// HTTP status the API should answer with.
   int get httpStatus => switch (kind) {

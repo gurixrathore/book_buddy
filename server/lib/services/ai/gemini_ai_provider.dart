@@ -31,7 +31,8 @@ class GeminiAiProvider implements AiProvider, EmbeddingProvider {
   final Duration timeout;
 
   /// Waits before retrying when Gemini is briefly overloaded (HTTP 503/500)
-  /// or rate-limited per minute (429). One retry per entry.
+  /// or rate-limited per minute (429; a used-up daily quota isn't retried).
+  /// One retry per entry.
   /// Waits between attempts when Gemini is overloaded or rate-limiting.
   final List<Duration> retryDelays;
 
@@ -71,17 +72,17 @@ class GeminiAiProvider implements AiProvider, EmbeddingProvider {
         schemaStyle = _SchemaStyle.legacy;
         attempt--;
       } on _RetryableError catch (e) {
-        final last = attempt >= retryDelays.length;
+        final wait = _waitBefore(attempt, e.error);
         _log(
           'Gemini $model: HTTP ${e.status} ${e.error.kind.name}: '
-          '${e.error.message} (attempt ${attempt + 1} of '
+          '${_describe(e.error)} (attempt ${attempt + 1} of '
           '${retryDelays.length + 1}'
-          '${last ? ', giving up' : ', retrying in ${retryDelays[attempt].inSeconds}s'})',
+          '${wait == null ? ', giving up' : ', retrying in ${wait.inSeconds}s'})',
         );
-        if (last) throw e.error;
-        await Future<void>.delayed(retryDelays[attempt]);
+        if (wait == null) throw e.error;
+        await Future<void>.delayed(wait);
       } on AiProviderException catch (e) {
-        _log('Gemini $model: ${e.kind.name}: ${e.message}');
+        _log('Gemini $model: ${e.kind.name}: ${_describe(e)}');
         rethrow;
       }
     }
@@ -111,17 +112,17 @@ class GeminiAiProvider implements AiProvider, EmbeddingProvider {
           );
           break;
         } on _RetryableError catch (e) {
-          final last = attempt >= retryDelays.length;
+          final wait = _waitBefore(attempt, e.error);
           _log(
             'Gemini $model embeddings: HTTP ${e.status} '
-            '${e.error.kind.name}: ${e.error.message} (attempt '
+            '${e.error.kind.name}: ${_describe(e.error)} (attempt '
             '${attempt + 1} of ${retryDelays.length + 1}'
-            '${last ? ', giving up' : ', retrying in ${retryDelays[attempt].inSeconds}s'})',
+            '${wait == null ? ', giving up' : ', retrying in ${wait.inSeconds}s'})',
           );
-          if (last) throw e.error;
-          await Future<void>.delayed(retryDelays[attempt]);
+          if (wait == null) throw e.error;
+          await Future<void>.delayed(wait);
         } on AiProviderException catch (e) {
-          _log('Gemini $model embeddings: ${e.kind.name}: ${e.message}');
+          _log('Gemini $model embeddings: ${e.kind.name}: ${_describe(e)}');
           rethrow;
         }
       }
@@ -217,7 +218,7 @@ class GeminiAiProvider implements AiProvider, EmbeddingProvider {
       final transient =
           res.statusCode == 503 ||
           res.statusCode == 500 ||
-          res.statusCode == 429;
+          (res.statusCode == 429 && !error.dailyQuota);
       throw transient ? _RetryableError(error, res.statusCode) : error;
     }
     final embeddings = decoded?['embeddings'] as List<dynamic>? ?? const [];
@@ -324,7 +325,7 @@ class GeminiAiProvider implements AiProvider, EmbeddingProvider {
       final transient =
           res.statusCode == 503 ||
           res.statusCode == 500 ||
-          res.statusCode == 429;
+          (res.statusCode == 429 && !error.dailyQuota);
       throw transient ? _RetryableError(error, res.statusCode) : error;
     }
 
@@ -382,6 +383,52 @@ class GeminiAiProvider implements AiProvider, EmbeddingProvider {
     }
   }
 
+  /// The longest wait Gemini can ask for that is worth sitting out here,
+  /// with a reader perhaps waiting; the background indexer waits longer.
+  static const _longestWait = Duration(seconds: 20);
+
+  /// How long to wait before retrying after failed attempt number [attempt]
+  /// (from 0), or null to give up: never less than Gemini asked for.
+  Duration? _waitBefore(int attempt, AiProviderException error) {
+    if (attempt >= retryDelays.length) return null;
+    final asked = error.retryAfter ?? Duration.zero;
+    if (asked > _longestWait) return null;
+    return asked > retryDelays[attempt] ? asked : retryDelays[attempt];
+  }
+
+  /// The wait a 429 answer's `RetryInfo` [details] ask for (`"32s"`),
+  /// rounded up to a whole second.
+  static Duration? _retryAfter(Object? details) {
+    if (details is! List) return null;
+    for (final d in details) {
+      if (d is! Map || d['retryDelay'] is! String) continue;
+      final text = d['retryDelay'] as String;
+      final seconds = text.endsWith('s')
+          ? double.tryParse(text.substring(0, text.length - 1))
+          : null;
+      if (seconds != null && seconds.isFinite && seconds >= 0) {
+        return Duration(seconds: seconds.ceil());
+      }
+    }
+    return null;
+  }
+
+  /// [e] for the log: its message, and what Gemini said about it.
+  static String _describe(AiProviderException e) =>
+      e.detail == null ? e.message : '${e.message} [${e.detail}]';
+
+  /// The quotas a 429 answer's `QuotaFailure` [details] say were hit, such
+  /// as `EmbedContentRequestsPerDay…-FreeTier (limit 1000)`.
+  static List<String> _limitsHit(Object? details) => [
+    if (details is List)
+      for (final d in details)
+        if (d is Map && d['violations'] is List)
+          for (final v in d['violations'] as List)
+            if (v is Map && (v['quotaId'] ?? v['quotaMetric']) != null)
+              '${v['quotaId'] ?? v['quotaMetric']}'
+                  '${v['quotaValue'] == null ? '' : ' (limit ${v['quotaValue']})'}',
+  ];
+
   static AiProviderException _errorFor(
     int status,
     Map<String, dynamic>? decoded,
@@ -399,9 +446,20 @@ class GeminiAiProvider implements AiProvider, EmbeddingProvider {
       );
     }
     if (status == 429) {
-      return const AiProviderException(
+      final limits = _limitsHit(error?['details']);
+      final daily = limits.any((l) => l.contains('PerDay'));
+      final wait = _retryAfter(error?['details']);
+      return AiProviderException(
         AiErrorKind.rateLimited,
-        'Gemini quota or rate limit reached. Wait a minute and try again.',
+        daily
+            ? 'Gemini’s daily quota is used up. It resets at midnight '
+                  'Pacific time.'
+            : 'Gemini quota or rate limit reached. Wait '
+                  '${wait == null ? 'a minute' : '${wait.inSeconds} seconds'} '
+                  'and try again.',
+        dailyQuota: daily,
+        retryAfter: wait,
+        detail: limits.isEmpty ? message : limits.join(', '),
       );
     }
     if (status == 404) {
