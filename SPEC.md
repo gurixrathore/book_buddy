@@ -349,13 +349,99 @@ Because PostgreSQL runs with the `pgvector` extension enabled from day one and a
   - Combines `pgvector` cosine similarity with existing PostgreSQL `tsvector` keyword search (Reciprocal Rank Fusion) to return ranked **Books** on your shelf alongside the most relevant **Passages & Personal Notes**—with an optional **"Hide unread passages beyond my current bookmark"** toggle for in-progress books!
 
 ### 7.2 Multi-Tenant SaaS & Subscription Commercialization — *Architecture-Ready*
-Because every table, repository method, storage directory, and AI configuration is already scoped by `user_id` (`TenantContext`), commercializing Book Buddy into a subscription service requires zero core schema refactoring:
+Because every table, repository method, storage directory, and AI configuration is already scoped by `user_id` (`TenantContext`), commercializing Book Buddy into a subscription service requires no core schema refactoring for accounts and billing (sharing book content between readers does, see §7.3):
 - **Authentication Swap:** Replace `LocalOwnerAuthMiddleware` with `JwtAuthMiddleware` (verifying Firebase Auth / Clerk / Supabase / OIDC bearer tokens and mapping `sub` -> `users.external_auth_sub`), plus enable PostgreSQL Row-Level Security (`ENABLE ROW LEVEL SECURITY`) policies on all `user_id`-scoped tables for defense-in-depth isolation.
 - **Subscription & Entitlement Gateways:**
   - Connect **RevenueCat** (iOS App Store & Google Play in-app subscriptions) and **Stripe Billing** (Web/macOS subscriptions) webhooks to update `users.subscription_tier` (`free` vs `pro`) and `subscription_status`.
   - Add an `EntitlementGuard` middleware using `ai_usage_events` to offer a free tier (e.g., bookshelf + manual bookmarks/notes + limited monthly trivia/summaries) and a paid `Pro` tier (unlimited chapter/rollup summaries, retention trivia, virtual copy hosting in S3/GCS, and `pgvector` semantic idea search).
 
-### 7.3 Additional Future Capabilities
+### 7.3 Shared Book Content & Archiving — *Proposed, Not Built*
+> **Goal:** When many readers upload the same file, store, parse and embed it once. When nobody has it on their shelf any more, move it to low-cost storage instead of deleting it.
+
+**Why it matters.** On the v1 shelf (14 linked books, December 2026) each book takes about 11 MB of files, 0.4 MB of parsed text and 4.5 MB of passages, vectors and their indexes. The vectors matter most: they sit in Postgres, which costs far more per GB than file storage, and creating them is slow and rate-limited.
+
+#### Identity: file contents, not ISBN
+Content is shared when it is the same content, never because two books have the same ISBN. An ISBN is only what a reader or catalog claims: a wrong, badly scanned or malicious file attached to one would reach everyone else, and serving a reader a file they never uploaded is closer to distributing books than to avoiding duplicates. ISBNs stay on `books` as metadata.
+
+| Layer | One copy per | Holds |
+|---|---|---|
+| File | SHA-256 of the uploaded bytes | Original file, extracted images |
+| Parse | File + parser version | Chapters, headings, styles, image positions, PDF page starts |
+| Text | SHA-256 of the parsed text with its chapter titles and boundaries | Search passages and their vectors |
+| Reader | Reader + book | Bookmarks, highlights, notes, summaries, trivia, glossary, PDF page offset |
+
+- **Formats:** a PDF and an EPUB of one book are different files with different texts, so each has its own passages. Passages are not shared across formats: spoiler protection compares character offsets with the reader's bookmark, and offsets from another format could reveal unread text. A shelf book still links to one copy, so a reader searches one set of passages per book.
+- **Same text, different files:** files that differ only in metadata or images share passages. The text hash covers the parsed text exactly as stored, so offsets are identical for everyone who shares it.
+- **Not shared:** other editions, scans or watermarked copies whose text differs. This saves less than sharing by ISBN, and is accepted.
+
+#### Tables
+- **`content_files`:** `id UUID PK`, `sha256 TEXT UNIQUE`, `format TEXT`, `byte_size BIGINT`, `storage_key TEXT`, `state TEXT` (`active` \| `archiving` \| `archived` \| `restoring` \| `removed`), `unlinked_at TIMESTAMPTZ` (when its last reader left; NULL while in use), `archive_key TEXT`, `archive_sha256 TEXT`, `archived_at TIMESTAMPTZ`, `created_at TIMESTAMPTZ`. It never records who uploaded the file.
+- **`content_texts`:** `id UUID PK`, `text_sha256 TEXT UNIQUE`, `total_char_length INTEGER`, `total_words INTEGER`, plus the same `state`, `unlinked_at` and archive columns.
+- **`content_parses`:** `id UUID PK`, `file_id UUID REFERENCES content_files(id)`, `parser_version TEXT`, `text_id UUID REFERENCES content_texts(id)`, `created_at TIMESTAMPTZ`; `UNIQUE (file_id, parser_version)`.
+- **`content_chapters`:** today's `virtual_chapters` keyed by `parse_id` instead of `user_id` and `virtual_copy_id`, without the cached summary.
+- **`content_passages`:** `id UUID PK`, `text_id UUID REFERENCES content_texts(id)`, `passage_version TEXT`, `source_key TEXT`, `chapter_index INTEGER`, `chapter_title TEXT`, `start_char_offset INTEGER`, `end_char_offset INTEGER`, `content TEXT`, `content_hash TEXT`, `embedding`, `embedding_model TEXT`, generated `search_tsv`; `UNIQUE (text_id, passage_version, source_key)`. PDF page numbers are looked up from the reader's parse, because they belong to the file.
+- **`virtual_copies`** stays one row per shelf book and becomes the link: `user_id`, `book_id`, `source_type`, `origin_uri`, `pdf_page_offset`, and a new `parse_id`.
+- **`knowledge_embeddings`** keeps only what is personal: synopses (readers can edit them), highlights and notes.
+- **Cached chapter summaries** move to a per-reader table. They are written with the reader's chosen model and book details, so they are not shared.
+
+Shared passages must be embedded without any reader's data. Today the reader's own book title is sent along with each passage; shared passages use only the chapter title.
+
+#### Access rules
+1. A reader reaches shared content only through a `virtual_copies` row of their own whose book is on their shelf. No endpoint accepts a content ID or hash.
+2. An upload always sends the whole file, and the server computes the hash. It never reports that a file was already known, including through a "skipped" message or an error. The one exception is a permanently removed file, which is refused.
+3. Shared tables have no `user_id`, so row-level security allows reads only through the reader's `virtual_copies`. Only the ingestion and archive jobs write to them.
+4. Search starts from the texts on the reader's shelf and ranks within those. One shelf is small enough (about 4,500 passages today) to compare exactly, so the global HNSW index, more than a quarter of the vector table's 64 MB today, may not be needed. Measure before dropping it.
+5. A text is embedded only once a reader who has it has searched by idea, as today (§6).
+
+#### Parser versions
+Each file normally has one parse. When the parser changes:
+1. Parse the file again under the new `parser_version`, beside the old parse.
+2. For each reader, in one transaction, move bookmarks, highlights, summaries, trivia and glossary positions to the new text and point `virtual_copies.parse_id` at it. Highlights are found again by their quoted text.
+3. A reader whose positions cannot be placed confidently stays on the old parse. A bookmark must never move forward by guesswork, since that would reveal unread text.
+4. An old parse with no readers left is archived like any other content.
+
+Passages whose `content_hash` is unchanged keep their vectors.
+
+#### Archiving
+Content with no readers is archived, not deleted. The one exception is permanent removal, below.
+
+- **When:** a file is unused once no book on any shelf links to it (soft-deleted books do not count). A daily job archives content unused for 30 days, so removing a book and adding it back costs nothing. A text is archived separately, once no file in use needs it.
+- **What:** the original file and images move to a cold storage class. Parsed chapters, passages and vectors are exported to one compressed bundle and removed from Postgres, which is where most of the saving is. The small `content_files` and `content_texts` rows remain, so the content is recognized if it returns.
+- **Where:** an object-storage class that is cheap to hold but readable within seconds, such as S3 Glacier Instant Retrieval or Google Cloud Storage Archive. Both have minimum storage periods and retrieval fees, and images are bundled because tiny objects are poor value there. A self-hosted server uses `storage/archive/`, which can sit on a cheaper disk.
+- **Order:** mark `archiving`, write the bundle, read it back and check its SHA-256, then mark `archived` and remove the hot copy in one transaction. That transaction locks the row and checks again that nobody has linked the content meanwhile. A failure at any step leaves the hot copy in place.
+- **Coming back:** only a reader uploading the same file restores it. The upload supplies the original, and the bundle restores the parse and vectors without paying to embed them again. If the bundle is missing, damaged or from an older parser or embedding model, the file is processed as new.
+- **Access:** archived content cannot be read, searched or listed by anyone, and the app never offers it.
+- **Personal data is not archived:** when an account is deleted, its bookmarks, highlights, notes, summaries and settings are deleted with it (the tables already cascade from `users`). Only shared content goes to the archive.
+
+#### Permanent removal (the one exception)
+Content is really deleted only when the law requires it, such as a copyright takedown or a valid privacy request (an uploaded file can contain personal data, such as a buyer's name in a watermark).
+
+- **Who:** an administrator only, for one file at a time, with a written reason. Readers and automatic jobs cannot start it.
+- **What goes:** the original, images, every parse, the archive bundle, and the text's passages and vectors unless another file that is staying has the same text. It applies whether the content is active or archived. Backups drop it as they expire.
+- **What stays:** the `content_files` row, marked `removed`, with its hash, so uploading the same file again is refused. An audit record keeps the date, the administrator and the reason.
+- **Readers who had it:** the book stays on their shelf without its linked copy, with a short notice. Their bookmarks and notes stay. Quoted highlights and AI answers made from the text may need removing too, depending on the request.
+- **Before launch:** have a lawyer confirm the process, the response times and what may be kept.
+
+#### Migration
+New numbered files in `server/migrations`; applied ones are not edited. Each step can ship alone, and reads switch over only after the copy is verified.
+1. **Create** the `content_*` tables and a nullable `virtual_copies.parse_id`.
+2. **Write both:** new uploads fill the old and new tables.
+3. **Backfill** in the background: hash each stored file, copy its chapters as they are (so no offset changes), and copy passages with their vectors. These vectors were made with readers' book titles, so embed them again before any second reader shares them.
+4. **Verify** that every linked book has the same chapters, offsets and passage count in both.
+5. **Switch reads** for reading, alignment, search, summaries, trivia and glossary.
+6. **Remove** the old chapter and passage rows and per-user file copies, after a backup.
+7. **Turn on archiving** last, at first only logging what it would archive. Permanent removal must work before the service opens to the public.
+
+Do this before opening to the public: merging content across many accounts later is much harder.
+
+**Tests to require:** two readers with one file share content but never see each other's notes; a reader without the file cannot reach it; archiving and restoring gives back identical text, offsets and vectors; an upload during archiving loses nothing; re-parsing never moves a bookmark forward; permanent removal leaves no copy in hot storage or the archive, and blocks the same file from being uploaded again.
+
+#### Open decisions
+1. **Keeping books nobody has.** Whether the service may hold copyrighted files after every uploader has left needs legal advice before launch. A fallback is to archive only the vectors, or to set a maximum archive age.
+2. **Who pays for shared vectors.** With readers' own API keys, the first reader would pay for everyone after them. Proposed: shared passages use the platform's key.
+3. **Public-domain books.** Project Gutenberg books could be shared with everyone by Gutenberg ID, with no upload. Proposed as a later addition.
+
+### 7.4 Additional Future Capabilities
 - Cloud deployment profile (hosted API + managed Postgres with user auth for remote mobile access outside home Wi-Fi).
 - Built-in lightweight EPUB/PDF reader view that auto-updates bookmarks while reading inside the app. — *Mostly shipped:* the original pages of PDFs and EPUBs have **Bookmark this page** (saving the exact spot in the text) and offer to move the bookmark when leaving a page past it.
 - Spaced-repetition flashcard deck across finished books ("Remember key ideas 30/90 days later").
