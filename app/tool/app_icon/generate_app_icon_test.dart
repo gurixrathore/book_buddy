@@ -224,6 +224,9 @@ void main() {
         return;
       }
 
+      // Beside the title in the app's own bar, which rounds the corners.
+      await write('assets/images/app_icon.png', IconStyle.fullBleed, 256);
+
       const mac = 'macos/Runner/Assets.xcassets/AppIcon.appiconset';
       for (final px in [16, 32, 64, 128, 256, 512, 1024]) {
         await write('$mac/app_icon_$px.png', IconStyle.macos, px);
