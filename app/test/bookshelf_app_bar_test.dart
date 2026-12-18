@@ -57,6 +57,29 @@ void main() {
     );
   }
 
+  for (final width in [360.0, 1200.0]) {
+    testWidgets('Width $width: the app icon is beside the title', (
+      tester,
+    ) async {
+      await _pumpShelf(tester, Size(width, 900));
+      final icon = find.byKey(const Key('shelf_app_icon'));
+      expect(_inAppBar(icon), findsOneWidget);
+      final image = tester.widget<Image>(
+        find.descendant(of: icon, matching: find.byType(Image)),
+      );
+      expect(
+        (image.image as AssetImage).assetName,
+        'assets/images/app_icon.png',
+      );
+      expect(_inAppBar(find.byIcon(Icons.auto_stories_rounded)), findsNothing);
+      // Before the title, in the same row.
+      expect(
+        tester.getCenter(icon).dx,
+        lessThan(tester.getTopLeft(find.byKey(const Key('shelf_title'))).dx),
+      );
+    });
+  }
+
   testWidgets('Tablet width keeps the full action row', (tester) async {
     await _pumpShelf(tester, const Size(1200, 900));
     expect(find.text('Synced'), findsOneWidget);

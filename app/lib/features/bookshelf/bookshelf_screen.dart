@@ -140,7 +140,7 @@ class _BookshelfScreenState extends ConsumerState<BookshelfScreen> {
         title: const Row(
           mainAxisSize: MainAxisSize.min,
           children: [
-            Icon(Icons.auto_stories_rounded),
+            _AppIcon(),
             SizedBox(width: 10),
             Flexible(
               child: Text(
@@ -1492,6 +1492,28 @@ class _BookCoverCard extends StatelessWidget {
             ],
           ),
         ),
+      ),
+    );
+  }
+}
+
+/// Book Buddy's own icon, beside the title in the shelf's app bar.
+class _AppIcon extends StatelessWidget {
+  const _AppIcon();
+
+  @override
+  Widget build(BuildContext context) {
+    return ClipRRect(
+      key: const Key('shelf_app_icon'),
+      // The same corner radius as the macOS icon (186 of 824 units).
+      borderRadius: BorderRadius.circular(28 * 186 / 824),
+      child: Image.asset(
+        'assets/images/app_icon.png',
+        width: 28,
+        height: 28,
+        filterQuality: FilterQuality.medium,
+        // The title beside it already says the name.
+        excludeFromSemantics: true,
       ),
     );
   }
